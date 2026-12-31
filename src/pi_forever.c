@@ -463,62 +463,28 @@ static void trail_curve(float L, float hx, float hy, float spread, float *x, flo
     (void)th;
 }
 static float trail_size(float fi) { return 124.0f / (1.0f + fi * 0.085f); }
-#define SP_N 2400
-#define SP_U 16.0f
-static float sp_arc[SP_N + 1];
-static float sp_ux[SP_N + 1], sp_uy[SP_N + 1];
-static int sp_ready;
-static void spiral_base(float u, float *x, float *y) {
-    /* Archimedean-like spiral in screen space. u grows as digits age. */
-    float theta = 0.42f + u * 0.92f;
-    float radius = 62.0f * u + 2.4f * u * u;
-    *x = cosf(theta) * radius;
-    *y = sinf(theta) * radius * 0.64f;
-}
-static void spiral_prepare(void) {
-    if (sp_ready) return;
-    spiral_base(0, &sp_ux[0], &sp_uy[0]);
-    sp_arc[0] = 0;
-    for (int i = 1; i <= SP_N; i++) {
-        float u = SP_U * (float)i / (float)SP_N;
-        spiral_base(u, &sp_ux[i], &sp_uy[i]);
-        sp_arc[i] = sp_arc[i - 1] + hypotf(sp_ux[i] - sp_ux[i - 1], sp_uy[i] - sp_uy[i - 1]);
-    }
-    sp_ready = 1;
-}
-static float spiral_u_at(float dist) {
-    if (dist <= 0) return 0;
-    if (dist >= sp_arc[SP_N]) return SP_U;
-    int lo = 0, hi = SP_N;
-    while (lo < hi) {
-        int mid = (lo + hi) / 2;
-        if (sp_arc[mid] < dist) lo = mid + 1; else hi = mid;
-    }
-    int i = lo < 1 ? 1 : lo;
-    float a0 = sp_arc[i - 1], a1 = sp_arc[i];
-    float f = a1 > a0 ? (dist - a0) / (a1 - a0) : 0;
-    float u0 = SP_U * (float)(i - 1) / (float)SP_N;
-    float u1 = SP_U * (float)i / (float)SP_N;
-    return u0 + (u1 - u0) * f;
-}
 static void spiral_point(float age, float cx, float cy, float spread, float *x, float *y, float *persp) {
-    /* One continuous spiral. Consecutive digits sit at even arc-length spacing.
-       age 0 is the front centre; older digits travel outward and back, smaller and dimmer. */
-    spiral_prepare();
+    /* Vortex: age 0 is the newest digit, big on the outer edge.
+       Older digits wind inwards, opposite the previous outward direction,
+       into tighter loops that shrink toward the centre vanishing point. */
     if (age < 0) age = 0;
-    float dist = age <= 0 ? 0 : 230.0f + (age - 1.0f) * 136.0f;
-    if (age > 0 && age < 1) dist = age * 230.0f;
-    float u = spiral_u_at(dist);
-    float bx, by;
-    spiral_base(u, &bx, &by);
-    *x = cx + bx * spread;
-    *y = cy + by * spread;
-    float depth = age * 0.62f;
-    *persp = 4.3f / (4.3f + depth);
+    const float turns = 5.8f;
+    const float count = 250.0f;
+    const float R = 292.0f;
+    const float Rin = 7.0f;
+    float span = turns * 6.2831853f;
+    float b = logf(R / Rin) / span;
+    float theta = -0.55f - age * (span / count);
+    float radius = R * expf(-b * age * (span / count));
+    if (age > count) {
+        radius = Rin * expf(-0.08f * (age - count));
+    }
+    *persp = radius / R;
+    *x = cx + cosf(theta) * radius * spread;
+    *y = cy + sinf(theta) * radius * spread * 0.78f;
 }
 static void draw_trail(const snap *s, float t) {
     draw_background(t, 0);
-    /* Keep the picture readable when the counter reveals many digits at once. */
     static double visual = 0, last_t = -1;
     double dt = last_t < 0 ? 0 : t - last_t;
     last_t = t;
@@ -526,22 +492,22 @@ static void draw_trail(const snap *s, float t) {
     if (shown < visual) visual = shown;
     if (era < 7 && era_rate() <= 6) visual = shown;
     else {
-        if (shown - visual > 12) visual = floor(shown) - 1;
-        visual = fmin(shown, visual + 6.0 * dt);
+        if (shown - visual > 18) visual = shown - 18;
+        visual = fmin(shown, visual + fmax(3.0, (shown - visual) * 2.2) * dt);
     }
     double head = visual;
     long newest = (long)floor(head) - 1;
     float frac = (float)(head - floor(head));
-    float cx = dash_on ? 430 : 640, cy = 360;
-    float spread = dash_on ? 0.86f : 1.05f;
-    enum { NT = 10 };
-    /* faint guide line along the spiral */
+    float cx = dash_on ? 455 : 640, cy = 348;
+    float spread = dash_on ? 0.92f : 1.08f;
+    enum { NT = 270 };
     float px = 0, py = 0;
-    for (int k = 0; k <= 240; k++) {
-        float age = (float)k / 240.0f * (float)NT;
+    for (int k = 0; k <= 520; k++) {
+        float age = (float)k / 520.0f * (float)NT;
         float x, y, p;
         spiral_point(age, cx, cy, spread, &x, &y, &p);
-        if (k) cv_line(&C, px, py, x, y, 2.2f, rgb(0xdde6ff, 0.18f * p));
+        float fade = clampf(p * 1.4f, 0.04f, 1.0f);
+        if (k) cv_line(&C, px, py, x, y, 1.6f, rgb(0xdde6ff, 0.16f * fade));
         px = x; py = y;
     }
     for (int i = NT; i >= 0; i--) {
@@ -552,16 +518,23 @@ static void draw_trail(const snap *s, float t) {
         if (age > (float)NT) continue;
         float x, y, p;
         spiral_point(age, cx, cy, spread, &x, &y, &p);
-        float size = 168.0f * p;
-        if (i == 0) size *= 1.0f + 0.06f * (1 - frac) * (1 - frac);
-        float fog = clampf(0.22f + 0.78f * p, 0.16f, 1.0f);
-        if (age > (float)(NT - 1)) fog *= clampf((float)NT - age, 0, 1);
+        float size = 70.0f * p;
+        if (i == 0) size *= 1.55f;
+        if (size < 3.0f) continue;
+        float fog = clampf(0.10f + 0.90f * p, 0.05f, 1.0f);
+        if (age > (float)(NT - 18)) fog *= clampf(((float)NT - age) / 18.0f, 0, 1);
         int d = SNAP[idx];
-        if (i == 0) cv_glow(&C, x, y, size * 0.85f, dcol(d, 0.32f));
-        draw_digit_str(x, y + size * 0.36f, d, size, fog, 1);
+        if (i == 0) cv_glow(&C, x, y, size * 0.95f, dcol(d, 0.34f));
+        if (i == 0) draw_digit_str(x, y + size * 0.36f, d, size, fog, 1);
+        else {
+            char ch[2] = { (char)('0' + d), 0 };
+            float w = text_width(ch, size);
+            cv_text(&C, x - w / 2, y + size * 0.36f, ch, size, dcol(d, fog));
+        }
     }
     if (newest >= 0) {
-        char buf[64], num[32]; fmt_commas(num, (uint64_t)newest + 1);
+        char buf[64], num[32];
+        fmt_commas(num, (uint64_t)shown);
         snprintf(buf, sizeof buf, "digit %s", num);
         cv_text_center(&C, cx, 668, buf, 30, rgb(0xffffff, 0.9f));
     }
