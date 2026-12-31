@@ -601,9 +601,29 @@ static void draw_trail(const snap *s, float t) {
         if (glow > 0.002f) cv_text_center(&C, x, y + size * 0.36f, ch, size * 1.04f, dcol(d, fog * 0.18f * glow));
         cv_text_center(&C, x, y + size * 0.36f, ch, size, dcol(d, fog));
     }
-    /* Leading 3 and decimal point stay at the vortex centre: 3.14159... */
-    cv_glow(&C, cx, cy, 36, rgb(0xfff1a8, 0.30f));
-    cv_text_center(&C, cx, cy + 16, "3.", 48, rgb(0xfff6c8, 1));
+    /* Decimal point sits between the leading 3 and the next digit, and travels
+       inward with them. It is not a fixed centre glyph. */
+    if (blur_amt < 0.55f && newest >= 0) {
+        long lead = -1;
+        for (long vk = newest; vk >= 0 && vk > newest - (long)VORTEX_CAP; vk--) {
+            const vortex_item *v = &VX.item[(uint64_t)vk % VORTEX_CAP];
+            if (v->index == 0) { lead = vk; break; }
+            if (v->index < 0) break;
+        }
+        if (lead >= 0) {
+            float age = (float)(head - (double)(lead + 1)) - 0.5f;
+            if (age >= 0 && age <= (float)NT) {
+                float x, y, p, size, fog, glow;
+                spiral_point(age, cx, cy, spread, &x, &y, &p);
+                vortex_style(age, 70.0f, 0.55f, (float)NT, &size, &fog, &glow);
+                fog *= 1.0f - blur_amt;
+                if (size >= 3.0f && fog > 0.02f) {
+                    float dot = fmaxf(2.2f, size * 0.16f);
+                    cv_circle(&C, x, y + size * 0.28f, dot, rgb(0xfff6c8, fog));
+                }
+            }
+        }
+    }
     if (newest >= 0) {
         char buf[64], num[32];
         fmt_commas(num, (uint64_t)shown);

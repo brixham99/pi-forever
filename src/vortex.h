@@ -70,7 +70,8 @@ static void vortex_update(double dt) {
             break;
         }
         uint64_t idx = VX.next;
-        if (VX.sampled && available - 1 > idx) {
+        /* Keep the opening digits consecutive so the trail starts 3.14159... */
+        if (VX.born >= 16 && VX.sampled && available - 1 > idx) {
             /* Keep a few recent items in reserve so bursts don't interrupt the flow. */
             uint64_t reserve = high ? 6 : 0;
             uint64_t candidate = available > reserve ? available - 1 - reserve : 0;
