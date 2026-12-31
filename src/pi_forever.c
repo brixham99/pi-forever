@@ -14,6 +14,7 @@
 #include "pi_gen.h"
 #include "gen_thread.h"
 #include "primes.h"
+#include "doubling.h"
 #include "canvas.h"
 #include "gl.h"
 #include "input.h"
@@ -246,10 +247,14 @@ static void draw_intro(float it) {
 
 /* ---------------------------------------------------------------- main views */
 static int dash_on = 1;
-static int subject = 0; /* 0 menu, 1 pi, 2 golden ratio, 3 primes */
+static int subject = 0; /* 0 menu, 1 pi, 2 golden ratio, 3 primes, 4 doubling */
 static int menu_enabled = 1;
 static int waiting_start = 0;
 static int gen_started = 0;
+static int started_for[5];
+static int g_owner = 0;
+static double saved_shown[5];
+static int saved_view[5];
 static int menu_sel = 0;
 static int view_mode = 0;   /* 0 digit trail spiral, 1 pi walk, 2 digit river */
 #define NTRAIL 48
@@ -259,6 +264,7 @@ static double shown = 0;
 /* Time machine: reveal rate follows a computer era. Top steps are the Pi itself. */
 typedef struct { const char *name, *year, *fact; double rate; int helpers; int approx; } era_t;
 static const era_t ERAS[] = {
+    { "Pen and paper", "by hand", "A person working with a pen and paper.", 527.0 / (20.0 * 365.25 * 86400.0), 0, 1 },
     { "ENIAC", "1949", "Filled a room and used thousands of valves.", 2037.0 / (70.0 * 3600.0), 1, 0 },
     { "IBM 704", "1958", "A mainframe of tall cabinets and tape drives.", 10000.0 / (1.7 * 3600.0), 1, 0 },
     { "IBM 7090", "1961", "Worked out 100,265 digits of pi in 8.7 hours.", 100265.0 / (8.7 * 3600.0), 1, 0 },
@@ -269,26 +275,36 @@ static const era_t ERAS[] = {
     { "Raspberry Pi 5", "today", "1 helper, full speed.", 9400.0, 1, 1 },
     { "Raspberry Pi 5", "today", "2 helpers, full speed.", 15500.0, 2, 1 },
 };
-static int era = 1; /* IBM 704, 1958: early and slow, but digits are visible. ENIAC is one step back. */
-static int era_count = 9;
-static double era_rate(void) { return ERAS[era].rate; }
+static int era = 2; /* IBM 704, 1958. Pen and paper and ENIAC are slower steps below. */
+static int era_count = 10;
+static int era_full(void) { return era >= era_count - 2; }
+static double dbl_human_rate(int digits);
+static int dbl_shown_digits(void);
+static double era_rate(void) {
+    if (era == 0) {
+        if (subject == 3) return 0.25;   /* about one prime check every 4 seconds */
+        if (subject == 4) return dbl_human_rate(dbl_shown_digits());
+        return ERAS[0].rate;             /* Shanks: about 527 correct digits over about 20 years */
+    }
+    return ERAS[era].rate;
+}
 
 
 /* ---------------------------------------------------------------- menu and golden ratio */
 static void draw_menu(float t) {
     draw_background(t, 0);
     cv_text_center(&C, W / 2, 110, "Choose a number to explore", 56, rgb(0xffffff, 1));
-    const char *names[3] = { "Pi Forever", "Golden ratio & Fibonacci", "Prime Numbers" };
-    const char *subs[3] = { "How many diameters fit around a circle?", "Rabbits, sunflowers, and a special spiral", "Numbers with exactly two factors" };
-    for (int i = 0; i < 3; i++) {
-        float y = 168 + i * 160;
+    const char *names[4] = { "Pi Forever", "Golden ratio & Fibonacci", "Prime Numbers", "Doubling" };
+    const char *subs[4] = { "How many diameters fit around a circle?", "Rabbits, sunflowers, and a special spiral", "Numbers with exactly two factors", "1, 2, 4, 8, 16, and on forever" };
+    for (int i = 0; i < 4; i++) {
+        float y = 150 + i * 124;
         col bg = menu_sel == i ? rgb(0xffd93d, 0.22f) : rgb(0x05061a, 0.55f);
-        cv_rrect(&C, 220, y, 840, 140, 28, bg);
-        cv_rrect_line(&C, 220, y, 840, 140, 28, menu_sel == i ? 4 : 2, menu_sel == i ? rgb(0xffd93d, 1) : rgb(0xffffff, 0.2f));
-        cv_text_center(&C, W / 2, y + 68, names[i], 48, rgb(0xffffff, 1));
-        cv_text_center(&C, W / 2, y + 112, subs[i], 26, rgb(0xc9d6ff, 0.9f));
+        cv_rrect(&C, 220, y, 840, 108, 24, bg);
+        cv_rrect_line(&C, 220, y, 840, 108, 24, menu_sel == i ? 4 : 2, menu_sel == i ? rgb(0xffd93d, 1) : rgb(0xffffff, 0.2f));
+        cv_text_center(&C, W / 2, y + 48, names[i], 40, rgb(0xffffff, 1));
+        cv_text_center(&C, W / 2, y + 84, subs[i], 22, rgb(0xc9d6ff, 0.9f));
     }
-    cv_text_center(&C, W / 2, 660, "Up/Down  choose      A  start      Back  quit", 24, rgb(0xffffff, 0.75f));
+    cv_text_center(&C, W / 2, 690, "Up/Down  choose      A  start      B or Back  quit", 22, rgb(0xffffff, 0.78f));
 }
 
 static void draw_bunny(float x, float y, float s, float a) {
@@ -645,7 +661,7 @@ static void draw_dashboard(const snap *real, float t, int power) {
       cv_text_right(&C, x + w - 22, yy + 60, sb, 18, rgb(0xaebcff, 0.85f)); }
     yy += 78;
     cv_text(&C, x + 22, yy, "Digits per second", 22, rgb(0xaebcff, 1));
-    { double rate = era_rate(); if (era >= 7 && s->dps > 0) rate = s->dps; else if (s->paused) rate = s->slow_stop ? 0 : fmin(rate, s->dps);
+    { double rate = era_rate(); if (era_full() && s->dps > 0) rate = s->dps; else if (s->paused) rate = s->slow_stop ? 0 : fmin(rate, s->dps);
       snprintf(buf, sizeof buf, rate >= 100 ? "%.0f" : rate >= 1 ? "%.1f" : "%.3f", rate); }
     cv_text_right(&C, x + w - 22, yy + 34, buf, 38, rgb(0x6bdc6b, 1));
     yy += 70;
@@ -757,6 +773,15 @@ static int mem_cap_idx = 0;    /* 0 = no cap */
 static const size_t MEM_CAPS[4] = { 0, 64u << 20, 256u << 20, 1024u << 20 };
 static int settings_row = 0;
 static void draw_era_icon(int e, float cx, float cy, float sc) {
+    if (e == 0) { /* pen and paper */
+        cv_rrect(&C, cx - 62*sc, cy - 52*sc, 104*sc, 104*sc, 6, rgb(0xf4efe2, 1));
+        for (int i = 0; i < 5; i++) cv_line(&C, cx - 48*sc, cy - 32*sc + i*17*sc, cx + 28*sc, cy - 32*sc + i*17*sc, 2, rgb(0x8ea0d8, 0.85f));
+        cv_line(&C, cx + 6*sc, cy + 46*sc, cx + 70*sc, cy - 46*sc, 9*sc, rgb(0xffd93d, 1));
+        cv_line(&C, cx + 2*sc, cy + 52*sc, cx + 8*sc, cy + 44*sc, 5*sc, rgb(0x3a3a4a, 1));
+        cv_circle(&C, cx + 70*sc, cy - 46*sc, 5*sc, rgb(0xff9f43, 1));
+        return;
+    }
+    e--; /* later icons keep their original era numbers */
     col ink = rgb(0xdde6ff, 0.95f), dim = rgb(0x8ea0d8, 0.9f), glow = rgb(0xffd93d, 0.9f);
     if (e == 0) { /* room-sized valve machine */
         cv_rrect(&C, cx - 90*sc, cy - 40*sc, 180*sc, 80*sc, 6, dim);
@@ -802,17 +827,28 @@ static void draw_settings(void) {
     snprintf(buf, sizeof buf, "%s  %s", ERAS[era].name, ERAS[era].year);
     cv_text(&C, x + 380, y + 210, buf, 40, rgb(0xfff1a8, 1));
     cv_text(&C, x + 380, y + 258, ERAS[era].fact, 22, rgb(0xffffff, 0.9f));
-    double rate = ERAS[era].rate;
-    if (era >= 7) snprintf(buf, sizeof buf, "full speed, about %.0f digits a second", rate);
-    else if (ERAS[era].approx) snprintf(buf, sizeof buf, rate >= 100 ? "about %.0f digits a second" : "about %.1f digits a second", rate);
-    else if (rate < 1) snprintf(buf, sizeof buf, "%.3f digits a second (one every %.0f s)", rate, 1.0/rate);
-    else snprintf(buf, sizeof buf, "%.1f digits a second", rate);
+    double rate = era_rate();
+    const char *unit = subject == 3 ? "primes" : subject == 4 ? "doublings" : "digits";
+    if (era == 0) {
+        if (subject == 3) snprintf(buf, sizeof buf, "about one prime every 4 seconds");
+        else if (subject == 4) {
+            double secs = rate > 0 ? 1.0 / rate : 3.0;
+            snprintf(buf, sizeof buf, "about one doubling every %.0f seconds", secs);
+        } else snprintf(buf, sizeof buf, "about one digit every 14 days");
+    } else if (era_full()) snprintf(buf, sizeof buf, "full speed, about %.0f %s a second", ERAS[era].rate, unit);
+    else if (ERAS[era].approx) snprintf(buf, sizeof buf, rate >= 100 ? "about %.0f %s a second" : "about %.1f %s a second", rate, unit);
+    else if (rate < 1) snprintf(buf, sizeof buf, "%.3f %s a second (one every %.0f s)", unit, rate, 1.0/rate);
+    else snprintf(buf, sizeof buf, "%.1f %s a second", rate, unit);
     cv_text(&C, x + 380, y + 310, buf, 28, rgb(0x6bdc6b, 1));
-    if (era >= 7) snprintf(buf, sizeof buf, "%d helper%s", ERAS[era].helpers, ERAS[era].helpers == 1 ? "" : "s");
-    else snprintf(buf, sizeof buf, "digits are revealed at this era's pace");
+    if (era == 0) {
+        if (subject == 3) snprintf(buf, sizeof buf, "Checking numbers by hand, one at a time.");
+        else if (subject == 4) snprintf(buf, sizeof buf, "Each doubling is written out by hand, slower as numbers grow.");
+        else snprintf(buf, sizeof buf, "Shanks: 527 correct digits of pi, over about 20 years.");
+    } else if (era_full()) snprintf(buf, sizeof buf, "%d helper%s", ERAS[era].helpers, ERAS[era].helpers == 1 ? "" : "s");
+    else snprintf(buf, sizeof buf, "%s are revealed at this era's pace", unit);
     cv_text(&C, x + 380, y + 352, buf, 22, rgb(0xc9d6ff, 0.9f));
     for (int i = 0; i < era_count; i++) {
-        float px = x + 70 + i * 88;
+        float px = x + 55 + i * 78;
         cv_circle(&C, px, y + 450, i == era ? 12 : 7, i == era ? rgb(0xffd93d, 1) : rgb(0xffffff, 0.25f));
     }
     if (settings_row == 1) cv_text(&C, x + 80, y + 510, "Memory limit", 24, rgb(0xffffff, 0.9f));
@@ -823,7 +859,7 @@ static void draw_settings(void) {
         else snprintf(mb, sizeof mb, "Memory limit: %zu MB", MEM_CAPS[mem_cap_idx] >> 20);
         cv_text_right(&C, x + w - 60, y + 510, mb, 24, rgb(0x6bdc6b, 1));
     }
-    cv_text_center(&C, x + w / 2, y + h - 18, "Up/Down  era or memory limit     X  close", 20, rgb(0xffffff, 0.65f));
+    cv_text_center(&C, x + w / 2, y + h - 18, "Up/Down  era or memory limit     Left/Right  change     X or B  close", 20, rgb(0xffffff, 0.65f));
 }
 
 
@@ -886,7 +922,7 @@ static void draw_sand(const snap *s, float t) {
     if (done) next = sand_n - 1;
     int show = passed >= 0 ? passed : 0;
     cv_text_center(&C, W / 2, 128, "How long is your line of sand?", 42, rgb(0xffffff, 0.96f));
-    cv_text_center(&C, W / 2, 164, subject == 3 ? "If each prime were a grain of sand, about half a millimetre... this is how far you'd get." : "If each digit were a grain of sand, about half a millimetre... this is how far you'd get.", 23, rgb(0xc9d6ff, 0.9f));
+    cv_text_center(&C, W / 2, 164, subject == 4 ? "If each doubling were a grain of sand, about half a millimetre... this is how far you'd get." : subject == 3 ? "If each prime were a grain of sand, about half a millimetre... this is how far you'd get." : "If each digit were a grain of sand, about half a millimetre... this is how far you'd get.", 23, rgb(0xc9d6ff, 0.9f));
     char len[48], line[192], num[40];
     sand_length_text(len, sizeof len, metres);
     if (passed >= 0) snprintf(line, sizeof line, "%s  -  %s", len, SAND[passed].phrase);
@@ -1019,13 +1055,13 @@ static void draw_sand(const snap *s, float t) {
     cv_text(&C, px, 330, SAND[next].name, 38, rgb(0xffffff, 1));
     char need[48]; sand_length_text(need, sizeof need, SAND[next].metres);
     fmt_commas(num, (uint64_t)ceil(SAND[next].metres / 0.0005 - 1e-6));
-    snprintf(line, sizeof line, subject == 3 ? "%s  (%s primes)" : "%s  (%s digits)", need, num);
+    snprintf(line, sizeof line, subject == 3 ? "%s  (%s primes)" : subject == 4 ? "%s  (%s doublings)" : "%s  (%s digits)", need, num);
     cv_text(&C, px, 367, line, 23, rgb(0xc9d6ff, 0.9f));
     cv_rrect(&C, px, 388, 510, 18, 9, rgb(0xffffff, 0.12f));
     if (frac > 0) cv_rrect(&C, px, 388, 510 * frac, 18, 9, rgb(0x6bdc6b, 0.95f));
 
     double rate = era_rate();
-    if (era >= 7 && s->dps > 0) rate = s->dps;
+    if (era_full() && s->dps > 0) rate = s->dps;
     if (s->paused) rate = s->slow_stop ? 0 : fmin(rate, s->dps);
     double need_digits = fmax(0, SAND[next].metres / 0.0005 - digits);
     char eta[64];
@@ -1042,7 +1078,7 @@ static void draw_sand(const snap *s, float t) {
     snprintf(line, sizeof line, "if %s speed stayed the same", ERAS[era].name);
     cv_text(&C, px, 486, line, 20, rgb(0xc9d6ff, 0.85f));
     if (!SAND[next].height) cv_text(&C, px, 526, "A far next stop: too big for this Pi's memory", 20, rgb(0xffd0a0, 0.9f));
-    else cv_text(&C, px, 526, subject == 3 ? "The search keeps going, and only recent primes are kept" : "Bigger rounds get slower as the digits grow", 20, rgb(0xc9d6ff, 0.75f));
+    else cv_text(&C, px, 526, subject == 4 ? "Each doubling adds one grain to the line" : subject == 3 ? "The search keeps going, and only recent primes are kept" : "Bigger rounds get slower as the digits grow", 20, rgb(0xc9d6ff, 0.75f));
 
     if (s->paused) {
         cv_text_center(&C, W / 2, 632, subject == 2 ? "Memory limit reached. Every digit so far is safe, and we have stopped finding more." : "Memory limit reached. Every digit is safe; pi now continues more slowly.", 22, rgb(0xffd93d, 0.95f));
@@ -1059,6 +1095,7 @@ static void milestone(const char *fmt, ...) { (void)fmt; }
 #include <stdarg.h>
 static void mile_set(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(mile_text, sizeof mile_text, fmt, ap); va_end(ap); mile_t = 6.0f; }
 #include "prime_views.h"
+#include "doubling_views.h"
 static int find_seq(const snap *s, const char *seq, uint64_t from) {
     /* Incremental search over numeric digits; cache a match once found. */
     static int slot_found[2];
@@ -1288,7 +1325,7 @@ static void music_tick(float dt) {
     static float acc = 0;
     acc += dt;
     int ms = atomic_load(&music_subject);
-    float step = ms == 2 ? 0.62f : ms == 3 ? 0.72f : 0.48f;
+    float step = ms == 2 ? 0.62f : ms == 3 ? 0.72f : ms == 4 ? 0.50f : 0.48f;
     if (acc < step) return;
     acc -= step;
     int d = atomic_load(&music_digit);
@@ -1302,11 +1339,23 @@ static void music_tick(float dt) {
     if (golden) semi -= 5;
     if (primes) semi -= 2;
     float freq = 261.63f * powf(2.0f, semi / 12.0f);
-    music_note(freq, primes ? 0.06f : golden ? 0.07f : 0.10f, primes ? 2.1f : golden ? 1.8f : 1.3f);
-    if ((d & 1) == 0) music_note(freq * 0.5f, golden || primes ? 0.03f : 0.04f, 1.8f);
+    if (ms != 4) {
+        music_note(freq, primes ? 0.06f : golden ? 0.07f : 0.10f, primes ? 2.1f : golden ? 1.8f : 1.3f);
+        if ((d & 1) == 0) music_note(freq * 0.5f, golden || primes ? 0.03f : 0.04f, 1.8f);
+    }
     if (primes && atomic_exchange(&music_twin, 0)) {
         music_note(freq * 2.0f, 0.05f, 1.4f);
         music_note(freq * 2.5f, 0.035f, 1.6f);
+    }
+    if (ms == 4) {
+        /* Gentle rising octave: each doubling lifts the note, then it settles back. */
+        static int rise;
+        static const int climb[8] = {0, 2, 4, 5, 7, 9, 11, 12};
+        int semis = climb[rise % 8];
+        rise++;
+        float f = 196.00f * powf(2.0f, semis / 12.0f);
+        music_note(f, 0.055f, 1.6f);
+        if (semis == 12) music_note(f * 0.5f, 0.03f, 2.0f);
     }
 }
 static void music_bed(float *l, float *r, int n) {
@@ -1343,6 +1392,7 @@ int main(int argc, char **argv) {
     }
     setvbuf(stdout, 0, _IOLBF, 0);
     vortex_prime_value = vortex_get_prime;
+    vortex_doubling_label = vortex_save_doubling;
     C.w = W; C.h = H; C.p = malloc((size_t)W * H * 4);
     text_defer = 1;
     stars_init();
@@ -1355,7 +1405,7 @@ int main(int argc, char **argv) {
     if (!headless) mgs_input_init(&in);
     if (getenv("PF_SUBJECT")) subject = atoi(getenv("PF_SUBJECT"));
     else if (headless && !getenv("PF_MENU")) subject = 1; /* tests of pi stay on pi */
-    if (subject == 1 || subject == 2 || subject == 3) { G.subject = subject; atomic_store(&music_subject, subject); if ((headless && !getenv("PF_WAIT")) || getenv("PF_AUTOSTART")) { if (subject == 3) primes_start(&PG); else gen_start(&G); gen_started = 1; waiting_start = 0; } else waiting_start = 1; }
+    if (subject >= 1 && subject <= 4) { G.subject = subject; atomic_store(&music_subject, subject); if ((headless && !getenv("PF_WAIT")) || getenv("PF_AUTOSTART")) { if (subject == 3) primes_start(&PG); else if (subject == 4) doubling_start(&DG); else { gen_start(&G); g_owner = subject; } started_for[subject] = 1; gen_started = 1; waiting_start = 0; } else waiting_start = 1; }
     mgs_audio_init((headless || getenv("MGS_MUTE")) ? 0 : 1, &music_cb, 7);
     printf("pi-forever: ready. A skip intro, LB/RB view, Y dashboard, X time machine, Start mute, Back/Guide quit\n");
 
@@ -1374,13 +1424,19 @@ int main(int argc, char **argv) {
         if (subject == 0) {
             double now = now_s();
             if (!headless) mgs_input_poll(&in, now);
-            if (in.pressed & (MGS_BACK | MGS_GUIDE)) g_quit = 1;
-            if (in.pressed & MGS_UP) menu_sel = (menu_sel + 2) % 3;
-            if (in.pressed & MGS_DOWN) menu_sel = (menu_sel + 1) % 3;
+            if (in.pressed & (MGS_BACK | MGS_GUIDE | MGS_B)) g_quit = 1;
+            if (in.pressed & MGS_UP) menu_sel = (menu_sel + 3) % 4;
+            if (in.pressed & MGS_DOWN) menu_sel = (menu_sel + 1) % 4;
             if (in.pressed & MGS_A) {
                 subject = menu_sel + 1;
-                G.subject = subject; atomic_store(&music_subject, subject);
-                waiting_start = 1;
+                atomic_store(&music_subject, subject);
+                view_mode = saved_view[subject];
+                shown = saved_shown[subject];
+                memset(&VX, 0, sizeof VX);
+                if (started_for[subject] && !((subject == 1 || subject == 2) && g_owner && g_owner != subject)) {
+                    waiting_start = 0;
+                    gen_started = 1;
+                } else waiting_start = 1;
                 intro = getenv("PF_SKIP") ? 0 : 1; intro_t = 0;
                 start = now_s(); prev = start;
             }
@@ -1413,15 +1469,47 @@ int main(int argc, char **argv) {
         while (acc >= DT) {
             if (in.pressed & (MGS_BACK | MGS_GUIDE)) g_quit = 1;
             if (in.pressed & MGS_START) mgs_audio_toggle_mute();
-            if (intro && (in.pressed & MGS_A)) intro = 0;
+            if (intro && (in.pressed & (MGS_A | MGS_B))) intro = 0;
+            if (!intro && waiting_start && (in.pressed & MGS_B)) {
+                subject = 0;
+                waiting_start = 0;
+                settings_on = 0;
+            }
             if (!intro && waiting_start && (in.pressed & MGS_A)) {
                 waiting_start = 0;
-                if (!gen_started) {
-                    if (subject == 3) { primes_start(&PG); atomic_store(&PG.power, 1); }
-                    else { G.mem_cap = MEM_CAPS[mem_cap_idx]; gen_start(&G); atomic_store(&G.power, ERAS[era].helpers); }
-                    gen_started = 1;
+                if (!started_for[subject]) {
+                    if ((subject == 1 || subject == 2) && g_owner && g_owner != subject) {
+                        atomic_store(&G.stop, 1);
+                        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+                        if (pthread_timedjoin_np(G.th, 0, &ts) == 0) {
+                            free(G.dig);
+                            pthread_mutex_destroy(&G.mx);
+                            int keep_subject = subject;
+                            memset(&G, 0, sizeof G);
+                            G.subject = keep_subject;
+                            started_for[g_owner] = 0;
+                            g_owner = 0;
+                        } else {
+                            waiting_start = 1;
+                        }
+                    }
+                    if (!waiting_start && !started_for[subject]) {
+                        if (subject == 3) { primes_start(&PG); atomic_store(&PG.power, 1); }
+                        else if (subject == 4) { DG.mem_cap = MEM_CAPS[mem_cap_idx]; doubling_start(&DG); }
+                        else { G.subject = subject; G.mem_cap = MEM_CAPS[mem_cap_idx]; gen_start(&G); atomic_store(&G.power, ERAS[era].helpers); g_owner = subject; }
+                        started_for[subject] = 1;
+                        gen_started = 1;
+                        shown = 0;
+                    }
                 }
-                shown = 0;
+            }
+            if (!intro && !waiting_start && (in.pressed & MGS_B)) {
+                if (settings_on) settings_on = 0;
+                else {
+                    saved_shown[subject] = shown;
+                    saved_view[subject] = view_mode;
+                    subject = 0;
+                }
             }
             if (!intro) {
                 if (!settings_on && (in.pressed & MGS_RB)) view_mode = (view_mode + 1) % 4;
@@ -1434,37 +1522,50 @@ int main(int argc, char **argv) {
                     int step = 0;
                     if (in.pressed & (MGS_RIGHT | MGS_RB)) step = 1;
                     if (in.pressed & (MGS_LEFT | MGS_LB)) step = -1;
+                    if (in.pressed & MGS_A) settings_on = 0;
                     if (settings_row == 0 && step) { era += step; if (era < 0) era = 0; if (era >= era_count) era = era_count - 1; }
                     if (settings_row == 1 && step) { mem_cap_idx = (mem_cap_idx + (step > 0 ? 1 : 3)) % 4; }
                     G.mem_cap = MEM_CAPS[mem_cap_idx];
+                    pthread_mutex_lock(&DG.mx); DG.mem_cap = MEM_CAPS[mem_cap_idx]; pthread_mutex_unlock(&DG.mx);
                     power = ERAS[era].helpers;
                     atomic_store(&G.power, power);
                 }
             }
             in.pressed = 0;
-            if (intro) { intro_t += DT; double intro_len = subject == 3 ? 26.0 : PH_END[0] + PH_END[1] + PH_END[2] + PH_END[3]; if (intro_t >= intro_len) intro = 0; }
+            if (intro) { intro_t += DT; double intro_len = subject == 3 ? 26.0 : subject == 4 ? 20.0 : PH_END[0] + PH_END[1] + PH_END[2] + PH_END[3]; if (intro_t >= intro_len) intro = 0; }
             sim_t += DT;
             acc -= DT;
         }
         snap s;
+        if (subject == 0) continue;
         if (subject == 3) {
             memset(&s, 0, sizeof s);
             pthread_mutex_lock(&PG.mx);
             s.n = PG.n; s.dps = PG.dps; s.mem = PG.mem;
             pthread_mutex_unlock(&PG.mx);
             s.elapsed = PG.ready ? pr_now() - PG.t_start : 0;
+        } else if (subject == 4) {
+            memset(&s, 0, sizeof s);
+            pthread_mutex_lock(&DG.mx);
+            s.n = DG.n; s.dps = DG.dps; s.mem = DG.mem; s.paused = DG.paused;
+            pthread_mutex_unlock(&DG.mx);
         } else take_snap(&s);
         /* Reveal and count digits at the chosen era's rate. */
         double target = (double)s.n;
         if (!intro && !waiting_start && shown < target) {
-            if (era >= 7) shown = target; /* full speed */
+            if (era_full()) shown = target; /* full speed */
             else {
                 shown += era_rate() * frame_dt;
                 if (shown > target) shown = target;
             }
         }
         {
-            if (subject == 3) {
+            if (subject == 4) {
+                atomic_store(&DG.revealed, (uint64_t)shown);
+                db_item mit;
+                if (shown >= 1 && dbl_item((uint64_t)floor(shown) - 1, &mit))
+                    atomic_store(&music_digit, mit.last);
+            } else if (subject == 3) {
                 atomic_store(&PG.revealed, (uint64_t)shown);
                 pr_item mit;
                 if (shown >= 1 && prime_item((uint64_t)shown, &mit)) {
@@ -1486,16 +1587,29 @@ int main(int argc, char **argv) {
         text_n = 0;
         if (!intro && !waiting_start && subject == 1) check_milestones(&s);
         if (!intro && !waiting_start && subject == 3) check_prime_milestones();
+        if (!intro && !waiting_start && subject == 4) check_doubling_milestones();
         if (!intro && !waiting_start) check_sand();
         if (!intro && waiting_start) {
             draw_background(sim_t, 0);
-            cv_text_center(&C, W / 2, 250, subject == 2 ? "1." : subject == 3 ? "2" : "3.", 220, rgb(0xfff1a8, 1));
-            cv_text_center(&C, W / 2, 470, subject == 3 ? "Press A to start finding primes forever!" : subject == 2 ? "Press A to start finding the golden ratio's digits!" : "Press A to start finding pi's digits!", 42, rgb(0xffffff, 0.95f));
+            cv_text_center(&C, W / 2, 250, subject == 4 ? "1" : subject == 2 ? "1." : subject == 3 ? "2" : "3.", 220, rgb(0xfff1a8, 1));
+            cv_text_center(&C, W / 2, 470, subject == 4 ? "Press A to start doubling forever!" : subject == 3 ? "Press A to start finding primes forever!" : subject == 2 ? "Press A to start finding the golden ratio's digits!" : "Press A to start finding pi's digits!", 42, rgb(0xffffff, 0.95f));
             cv_text_center(&C, W / 2, 530, "The count starts at 0", 28, rgb(0xc9d6ff, 0.85f));
-        } else if (intro && subject == 3) draw_prime_intro((float)intro_t);
+            cv_text_center(&C, W / 2, 575, "A  start      B  back to the menu", 24, rgb(0xffffff, 0.7f));
+        } else if (intro && subject == 4) draw_doubling_intro((float)intro_t);
+        else if (intro && subject == 3) draw_prime_intro((float)intro_t);
         else if (intro && subject == 2) draw_golden_intro((float)intro_t);
         else if (intro) draw_intro((float)intro_t);
-        else if (subject == 3) {
+        else if (subject == 4) {
+            if (settings_on) draw_background(sim_t, 0);
+            else if (view_mode == 0) draw_doubling_vortex(sim_t);
+            else if (view_mode == 1) draw_doubling_binary(sim_t);
+            else if (view_mode == 2) draw_doubling_growth(sim_t);
+            else draw_sand(&s, sim_t);
+            if (dash_on && !settings_on && view_mode != 3) draw_doubling_dashboard();
+            draw_milestone((float)DT);
+            draw_hints((float)DT);
+            if (settings_on) draw_settings();
+        } else if (subject == 3) {
             if (settings_on) draw_background(sim_t, 0);
             else if (view_mode == 0) draw_prime_stream(sim_t);
             else if (view_mode == 1) draw_ulam(sim_t);

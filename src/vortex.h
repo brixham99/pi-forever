@@ -5,6 +5,9 @@
 typedef struct {
     uint64_t index;
     uint64_t prime;
+    char dbl_label[28];
+    unsigned char dbl_last;
+    unsigned char dbl_ok;
 } vortex_item;
 
 static struct {
@@ -15,6 +18,7 @@ static struct {
 } VX;
 
 static uint64_t (*vortex_prime_value)(uint64_t index1);
+static void (*vortex_doubling_label)(vortex_item *v, uint64_t index);
 
 static void vortex_update(double dt) {
     if (dt <= 0) return;
@@ -75,7 +79,9 @@ static void vortex_update(double dt) {
         vortex_item *v = &VX.item[VX.born % VORTEX_CAP];
         v->index = idx;
         v->prime = 0;
+        v->dbl_ok = 0;
         if (subject == 3 && vortex_prime_value) v->prime = vortex_prime_value(idx + 1);
+        if (subject == 4 && vortex_doubling_label) vortex_doubling_label(v, idx);
         VX.next = idx + 1;
         VX.born++;
     }

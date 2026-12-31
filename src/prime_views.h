@@ -136,11 +136,11 @@ static void draw_prime_stream(float t) {
 
 static void draw_ulam(float t) {
     draw_background(t, 0);
-    float cx = dash_on ? 450 : 640, cy = 430;
+    float cx = dash_on ? 450 : 640, cy = 420;
     int side = 5 + (int)(shown / 8.0);
-    if (side > 31) side = 31;
+    if (side > 61) side = 61;
     if ((side & 1) == 0) side++;
-    float span = dash_on ? 440 : 500;
+    float span = dash_on ? 500 : 540;
     float cell = span / side;
     int maxn = side * side;
     /* walk Ulam spiral */
@@ -233,7 +233,7 @@ static void draw_prime_dashboard(float t) {
     yy += 54;
     cv_text(&C, x + 22, yy, "Primes per second", 20, rgb(0xaebcff, 1));
     double rate = era_rate();
-    if (era >= 7) {
+    if (era_full()) {
         pthread_mutex_lock(&PG.mx); if (PG.dps > 0) rate = PG.dps; pthread_mutex_unlock(&PG.mx);
     }
     snprintf(buf, sizeof buf, rate >= 100 ? "%.0f" : rate >= 1 ? "%.1f" : "%.3f", rate);
