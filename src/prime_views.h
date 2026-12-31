@@ -1,6 +1,15 @@
 /* Prime Numbers subject: intro, vortex stream, Ulam spiral, gaps, dashboard. */
 static primes_gen PG;
 
+static uint64_t vortex_get_prime(uint64_t index1) {
+    pr_item it;
+    if (!PG.ready) return 0;
+    pthread_mutex_lock(&PG.mx);
+    int ok = primes_get(&PG, index1, &it);
+    pthread_mutex_unlock(&PG.mx);
+    return ok ? it.p : 0;
+}
+
 static int prime_is(uint64_t n) {
     if (n < 2) return 0;
     if (n < 4) return 1;
@@ -81,15 +90,15 @@ static void draw_prime_number(float x, float y, uint64_t p, float size, float a,
 
 static void draw_prime_stream(float t) {
     draw_background(t, 0);
-    double head = shown;
-    long newest = (long)floor(head);
-    float frac = (float)(head - floor(head));
+    double head = VX.head;
+    long newest = (long)VX.born - 1;
     float cx = dash_on ? 455 : 640, cy = 348;
     float spread = dash_on ? 0.92f : 1.08f;
     enum { NT = 60 };
+    const float spacing = 3.0f;
     float px = 0, py = 0;
     for (int k = 0; k <= 420; k++) {
-        float age = (float)k / 420.0f * (float)NT;
+        float age = (float)k / 420.0f * 250.0f;
         float x, y, p;
         spiral_point(age, cx, cy, spread, &x, &y, &p);
         float fade = clampf(p * 1.4f, 0.04f, 1.0f);
@@ -97,23 +106,26 @@ static void draw_prime_stream(float t) {
         px = x; py = y;
     }
     for (int i = NT; i >= 0; i--) {
-        long idx = newest - i;
-        if (idx < 1) continue;
-        float age = (float)i - frac;
-        if (age < 0) age = 0;
-        pr_item it;
-        if (!prime_item((uint64_t)idx, &it)) continue;
-        float x, y, persp;
+        long vk = newest - i;
+        if (vk < 0) continue;
+        const vortex_item *v = &VX.item[(uint64_t)vk % VORTEX_CAP];
+        if (!v->prime) continue;
+        float age = (float)(head - (double)(vk + 1)) * spacing;
+        float x, y, persp, size, fog, glow;
         spiral_point(age, cx, cy, spread, &x, &y, &persp);
-        float size = 22.0f * persp;
-        if (i == 0) size *= 1.85f;
-        if (size < 5.0f) continue;
-        float fog = clampf(0.12f + 0.88f * persp, 0.06f, 1.0f);
-        if (age > (float)(NT - 16)) fog *= clampf(((float)NT - age) / 16.0f, 0, 1);
-        if (i == 0) cv_glow(&C, x, y, size * 1.1f, dcol((int)(it.p % 10), 0.32f));
-        draw_prime_number(x, y + size * 0.34f, it.p, size, fog, i == 0);
+        vortex_style(age, 36.0f, 0.65f, 180.0f, &size, &fog, &glow);
+        char numtext[32]; snprintf(numtext, sizeof numtext, "%llu", (unsigned long long)v->prime);
+        /* Fit long primes by a constant factor, preserving monotonic shrinking. */
+        float natural = text_width(numtext, 36.0f);
+        if (natural > 100.0f) size *= 100.0f / natural;
+        if (getenv("PF_VORTEX_TRACE"))
+            fprintf(stderr, "V %ld %llu %.6f %.6f %.6f %.6f\n", vk, (unsigned long long)v->index, age, 292.0f*persp, size, fog);
+        if (size < 5.0f || fog <= 0.002f) continue;
+        int d = (int)(v->prime % 10);
+        if (glow > 0.002f) cv_glow(&C, x, y, size * 1.1f, dcol(d, 0.32f * glow));
+        cv_text_center(&C, x, y + size * 0.34f, numtext, size, dcol(d, fog));
     }
-    if (newest >= 1) {
+    if (newest >= 1 || newest == 0) {
         char buf[64], num[32];
         fmt_u64(num, (uint64_t)shown);
         snprintf(buf, sizeof buf, "prime %s", num);

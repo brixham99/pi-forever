@@ -1,0 +1,94 @@
+/* Shared inward vortex. Each item keeps its identity until it fades out. */
+#define VORTEX_CAP 512
+#define VORTEX_MAX_SPEED 15.0
+
+typedef struct {
+    uint64_t index;
+    uint64_t prime;
+} vortex_item;
+
+static struct {
+    double head, velocity, previous, source_rate;
+    uint64_t born, next;
+    int sampled;
+    vortex_item item[VORTEX_CAP];
+} VX;
+
+static uint64_t (*vortex_prime_value)(uint64_t index1);
+
+static void vortex_update(double dt) {
+    if (dt <= 0) return;
+    dt = fmin(dt, 0.25);
+    double delta = fmax(0, shown - VX.previous);
+    VX.previous = shown;
+    VX.source_rate += (delta / dt - VX.source_rate) * (1.0 - exp(-dt / 0.30));
+
+    uint64_t available = (uint64_t)floor(shown);
+    uint64_t pending = available > VX.next ? available - VX.next : 0;
+    int full = era >= era_count - 2;
+    double rate = full ? VORTEX_MAX_SPEED : era_rate();
+    int high = full || rate > VORTEX_MAX_SPEED;
+
+    double offset = (double)VX.next - (double)VX.born;
+    double goal = shown - offset;
+    double gap = goal - VX.head;
+
+    if (high && pending > 2) VX.sampled = 1;
+    if (!high && VX.sampled && pending <= 2 && gap >= -0.02) VX.sampled = 0;
+
+    double desired;
+    if (high && VX.sampled) {
+        desired = VORTEX_MAX_SPEED;
+        if (pending == 0)
+            desired = fmin(desired, fmax(0, (double)(VX.born + 1) - VX.head) * 4.0);
+    } else {
+        desired = fmin(rate, VX.source_rate) + 3.0 * gap;
+        if (VX.sampled) {
+            /* Still waiting for the slower source to line up after sampling.
+               Keep existing items moving gently through the current interval. */
+            double remain = fmax(0, (double)(VX.born + 1) - VX.head);
+            desired = fmin(rate, remain * 3.0 + (pending ? rate : 0));
+        }
+    }
+
+    desired = fmax(0.0, fmin(VORTEX_MAX_SPEED, desired));
+    VX.velocity += (desired - VX.velocity) * (1.0 - exp(-dt / 0.14));
+    double step = VX.velocity * dt;
+
+    double limit = (double)VX.born + (double)pending + 1.0 - 0.000001;
+    if (!VX.sampled && goal < limit) limit = fmax(VX.head, goal);
+    if (VX.head + step > limit) step = fmax(0.0, limit - VX.head);
+    VX.head += step;
+
+    while ((double)(VX.born + 1) <= VX.head) {
+        if (VX.next >= available) {
+            VX.head = (double)(VX.born + 1) - 0.000001;
+            break;
+        }
+        uint64_t idx = VX.next;
+        if (VX.sampled && available - 1 > idx) {
+            /* Keep a few recent items in reserve so bursts don't interrupt the flow. */
+            uint64_t reserve = high ? 6 : 0;
+            uint64_t candidate = available > reserve ? available - 1 - reserve : 0;
+            if (candidate > idx) idx = candidate;
+        }
+        vortex_item *v = &VX.item[VX.born % VORTEX_CAP];
+        v->index = idx;
+        v->prime = 0;
+        if (subject == 3 && vortex_prime_value) v->prime = vortex_prime_value(idx + 1);
+        VX.next = idx + 1;
+        VX.born++;
+    }
+}
+
+static void vortex_style(float age, float base, float emphasis, float end,
+                         float *size, float *alpha, float *glow) {
+    float x, y, p;
+    spiral_point(age, 0, 0, 1, &x, &y, &p);
+    *size = base * p * (1.0f + emphasis * expf(-0.7f * age));
+    float enter = smoothf(0.0f, 0.65f, age);
+    float fade = clampf(0.10f + 0.90f * p, 0.05f, 1.0f);
+    if (age > end - 18.0f) fade *= clampf((end - age) / 18.0f, 0, 1);
+    *alpha = enter * fade;
+    *glow = enter * expf(-1.2f * age);
+}

@@ -484,21 +484,11 @@ static void spiral_point(float age, float cx, float cy, float spread, float *x, 
     *x = cx + cosf(theta) * radius * spread;
     *y = cy + sinf(theta) * radius * spread * 0.78f;
 }
+#include "vortex.h"
 static void draw_trail(const snap *s, float t) {
     draw_background(t, 0);
-    static double visual = 0, last_t = -1;
-    double dt = last_t < 0 ? 0 : t - last_t;
-    last_t = t;
-    if (dt < 0 || dt > 0.25) dt = 0;
-    if (shown < visual) visual = shown;
-    if (era < 7 && era_rate() <= 6) visual = shown;
-    else {
-        if (shown - visual > 18) visual = shown - 18;
-        visual = fmin(shown, visual + fmax(3.0, (shown - visual) * 2.2) * dt);
-    }
-    double head = visual;
-    long newest = (long)floor(head) - 1;
-    float frac = (float)(head - floor(head));
+    double head = VX.head;
+    long newest = (long)VX.born - 1;
     float cx = dash_on ? 455 : 640, cy = 348;
     float spread = dash_on ? 0.92f : 1.08f;
     enum { NT = 270 };
@@ -512,26 +502,23 @@ static void draw_trail(const snap *s, float t) {
         px = x; py = y;
     }
     for (int i = NT; i >= 0; i--) {
-        long idx = newest - i;
-        if (idx < 0) continue;
-        float age = (float)i - frac;
-        if (age < 0) age = 0;
-        if (age > (float)NT) continue;
-        float x, y, p;
+        long vk = newest - i;
+        if (vk < 0) continue;
+        float age = (float)(head - (double)(vk + 1));
+        if (age < 0 || age > (float)NT) continue;
+        const vortex_item *v = &VX.item[(uint64_t)vk % VORTEX_CAP];
+        if (v->index >= s->n) continue;
+        float x, y, p, size, fog, glow;
         spiral_point(age, cx, cy, spread, &x, &y, &p);
-        float size = 70.0f * p;
-        if (i == 0) size *= 1.55f;
-        if (size < 3.0f) continue;
-        float fog = clampf(0.10f + 0.90f * p, 0.05f, 1.0f);
-        if (age > (float)(NT - 18)) fog *= clampf(((float)NT - age) / 18.0f, 0, 1);
-        int d = SNAP[idx];
-        if (i == 0) cv_glow(&C, x, y, size * 0.95f, dcol(d, 0.34f));
-        if (i == 0) draw_digit_str(x, y + size * 0.36f, d, size, fog, 1);
-        else {
-            char ch[2] = { (char)('0' + d), 0 };
-            float w = text_width(ch, size);
-            cv_text(&C, x - w / 2, y + size * 0.36f, ch, size, dcol(d, fog));
-        }
+        vortex_style(age, 70.0f, 0.55f, (float)NT, &size, &fog, &glow);
+        if (getenv("PF_VORTEX_TRACE"))
+            fprintf(stderr, "V %ld %llu %.6f %.6f %.6f %.6f\n", vk, (unsigned long long)v->index, age, 292.0f*p, size, fog);
+        if (size < 3.0f || fog <= 0.002f) continue;
+        int d = SNAP[v->index] % 10;
+        if (glow > 0.002f) cv_glow(&C, x, y, size * 0.95f, dcol(d, 0.34f * glow));
+        char ch[2] = { (char)('0' + d), 0 };
+        if (glow > 0.002f) cv_text_center(&C, x, y + size * 0.36f, ch, size * 1.04f, dcol(d, fog * 0.18f * glow));
+        cv_text_center(&C, x, y + size * 0.36f, ch, size, dcol(d, fog));
     }
     if (newest >= 0) {
         char buf[64], num[32];
@@ -570,6 +557,7 @@ static col age_colour(float age, float alpha) {
     return mixc(c2, c3, (age - 0.8f) / 0.2f);
 }
 static void draw_walk(const snap *s, float t) {
+    draw_background(t, 0);
     uint64_t upto = (uint64_t)shown;
     if (upto > WALK_MAX - 1) upto = WALK_MAX - 1;
     walk_build(upto);
@@ -600,6 +588,7 @@ static void draw_walk(const snap *s, float t) {
 }
 
 static void draw_river(const snap *s, float t) {
+    draw_background(t, 0);
     /* big digits flowing in from the right, newest large in the middle */
     double head = shown;
     long newest = (long)floor(head) - 1;
@@ -885,53 +874,7 @@ static void check_sand(void) {
         mile_set("The sand is %s", SAND[passed].phrase);
     }
 }
-static void draw_sand_silhouette(int i, float x, float ground, float h) {
-    col k = rgb(0xffe6a8, 0.95f);
-    if (i == 0) { /* hamster */
-        cv_circle(&C, x, ground - h*0.45f, h*0.42f, k);
-        cv_circle(&C, x - h*0.22f, ground - h*0.78f, h*0.16f, k);
-        cv_circle(&C, x + h*0.22f, ground - h*0.78f, h*0.16f, k);
-    } else if (i == 1) { /* cat */
-        cv_rrect(&C, x - h*0.28f, ground - h*0.62f, h*0.56f, h*0.62f, h*0.2f, k);
-        cv_circle(&C, x, ground - h*0.72f, h*0.26f, k);
-        float ear1[] = { x - h*0.22f, ground - h*0.86f, x - h*0.10f, ground - h, x - h*0.02f, ground - h*0.82f };
-        float ear2[] = { x + h*0.22f, ground - h*0.86f, x + h*0.10f, ground - h, x + h*0.02f, ground - h*0.82f };
-        cv_poly(&C, ear1, 3, k); cv_poly(&C, ear2, 3, k);
-    } else if (i == 2) { /* dog */
-        cv_rrect(&C, x - h*0.42f, ground - h*0.55f, h*0.78f, h*0.38f, h*0.12f, k);
-        cv_circle(&C, x + h*0.32f, ground - h*0.62f, h*0.22f, k);
-        cv_rrect(&C, x - h*0.34f, ground - h*0.22f, h*0.10f, h*0.22f, 3, k);
-        cv_rrect(&C, x + h*0.16f, ground - h*0.22f, h*0.10f, h*0.22f, 3, k);
-    } else if (i == 3) { /* person */
-        cv_circle(&C, x, ground - h*0.86f, h*0.13f, k);
-        cv_rrect(&C, x - h*0.16f, ground - h*0.72f, h*0.32f, h*0.40f, h*0.08f, k);
-        cv_rrect(&C, x - h*0.14f, ground - h*0.34f, h*0.10f, h*0.34f, 3, k);
-        cv_rrect(&C, x + h*0.04f, ground - h*0.34f, h*0.10f, h*0.34f, 3, k);
-    } else if (i == 4) { /* lamp post */
-        cv_rrect(&C, x - h*0.04f, ground - h*0.92f, h*0.08f, h*0.92f, 3, k);
-        cv_circle(&C, x, ground - h*0.92f, h*0.10f, rgb(0xfff1a8, 1));
-    } else if (i == 5) { /* bus */
-        cv_rrect(&C, x - h*0.55f, ground - h*0.92f, h*1.10f, h*0.78f, h*0.08f, k);
-        cv_rrect(&C, x - h*0.46f, ground - h*0.84f, h*0.92f, h*0.22f, 3, rgb(0x1a2a66, 1));
-        cv_rrect(&C, x - h*0.46f, ground - h*0.54f, h*0.92f, h*0.20f, 3, rgb(0x1a2a66, 1));
-        cv_circle(&C, x - h*0.30f, ground - h*0.10f, h*0.10f, rgb(0x222222, 1));
-        cv_circle(&C, x + h*0.30f, ground - h*0.10f, h*0.10f, rgb(0x222222, 1));
-    } else if (i <= 8) { /* buildings */
-        float w = i == 6 ? h*0.9f : h*0.55f;
-        cv_rrect(&C, x - w/2, ground - h, w, h, 4, k);
-        int rows = i == 6 ? 4 : i == 7 ? 7 : 10;
-        for (int r = 0; r < rows; r++) for (int c = 0; c < 3; c++)
-            cv_rrect(&C, x - w*0.32f + c*w*0.24f, ground - h + h*0.08f + r*(h*0.82f/rows), w*0.12f, h*0.05f, 1, rgb(0x1a2a66, 0.9f));
-    } else if (i == 15) { /* moon */
-        cv_circle(&C, x, ground - h*0.5f, h*0.42f, rgb(0xf2f0d8, 1));
-        cv_circle(&C, x - h*0.12f, ground - h*0.58f, h*0.08f, rgb(0xd8d4b8, 1));
-    } else { /* place marker */
-        cv_circle(&C, x, ground - h*0.62f, h*0.22f, k);
-        float pin[] = { x - h*0.16f, ground - h*0.52f, x + h*0.16f, ground - h*0.52f, x, ground };
-        cv_poly(&C, pin, 3, k);
-        cv_circle(&C, x, ground - h*0.62f, h*0.08f, rgb(0x1a2a66, 1));
-    }
-}
+#include "sand_art.h"
 static void draw_sand(const snap *s, float t) {
     draw_background(t, 0);
     double digits = floor(shown);
@@ -953,31 +896,121 @@ static void draw_sand(const snap *s, float t) {
     double prev_m = passed >= 0 ? SAND[passed].metres : 0;
     double target_m = SAND[next].metres;
     float frac = done ? 1 : clampf((float)((metres - prev_m) / (target_m - prev_m)), 0, 1);
-    float ground = 548;
-    if (SAND[next].height) {
-        float colx = 190, maxh = 270;
-        float colh = (float)(metres / target_m) * maxh;
-        cv_rrect(&C, colx - 30, ground - maxh, 60, maxh, 14, rgb(0xffffff, 0.07f));
-        if (colh > 0.5f) cv_rrect(&C, colx - 30, ground - colh, 60, colh, fminf(14, colh/2), rgb(0xe2c27a, 0.95f));
-        for (int i = 0; i < 45; i++) {
-            float gy = ground - 6 - (float)((i * 37) % 263) / 263.0f * colh;
-            float gx = colx - 22 + (float)((i * 19) % 44);
-            if (colh > 10 && gy > ground - colh + 4) cv_circle(&C, gx, gy, 1.5f, rgb(0xa77e3d, 0.65f));
+    float ground = 550;
+    static double zoom_range = 0;
+    static float zoom_t = -1;
+    static int zoom_height = -1;
+    int is_height = SAND[next].height;
+    double wanted = fmax(target_m, metres);
+    float zdt = zoom_t < 0 ? 0 : t - zoom_t;
+    zoom_t = t;
+    if (zoom_range <= 0 || zoom_height != is_height || zdt < 0) zoom_range = wanted;
+    else {
+        if (zdt > .25f) zdt = .25f;
+        double e = 1.0 - exp(-zdt / .25);
+        zoom_range = exp(log(zoom_range) + (log(wanted) - log(zoom_range)) * e);
+        if (metres > zoom_range) zoom_range = metres;
+    }
+    zoom_height = is_height;
+
+    const float panel_top = 245, panel_h = ground - panel_top;
+    cv_rrect(&C, 40, panel_top, 585, 360, 22, rgb(0x05061a, .25f));
+    if (is_height) {
+        /* One linear scale and one baseline for sand and every silhouette. */
+        double scale = panel_h * .85 / zoom_range;
+        float colw = 76;
+        float left = 165, right = 610;
+        int ids[2], count = 0;
+        if (passed >= 0) ids[count++] = passed;
+        if (!done) ids[count++] = next;
+        const char *names[16]={"hamster","cat","dog","person","lamp post","bus","flats","office tower","skyscraper",
+                               "Tring","Paris","Dubai","Hong Kong","Sydney","Wellington","Moon"};
+        double total=0;
+        for(int j=0;j<count;j++)total+=fmax(2*SAND_HALF_WIDTH[ids[j]]*SAND[ids[j]].metres*scale,text_width(names[ids[j]],20));
+        double available=right-left-12*(count+1);
+        for(int pass=0;pass<12 && total>available;pass++){
+            scale*=.94;
+            total=0;
+            for(int j=0;j<count;j++)total+=fmax(2*SAND_HALF_WIDTH[ids[j]]*SAND[ids[j]].metres*scale,text_width(names[ids[j]],20));
         }
-        cv_text_center(&C, colx, ground + 32, "standing up", 22, rgb(0xffffff, 0.75f));
-        /* Show the current milestone; compare it with the next one on the right. */
-        draw_sand_silhouette(show, 420, ground, 230);
-        cv_text_center(&C, 420, ground + 32, passed >= 0 ? SAND[passed].name : "first stop: a hamster", 24, rgb(0xffffff, 0.85f));
-        cv_line(&C, 110, ground + 2, 590, ground + 2, 3, rgb(0xffffff, 0.3f));
+
+        float colx=110;
+        float colh=(float)(metres*scale);
+        if(colh>0) {
+            cv_rect(&C,colx-colw/2,ground-colh,colw,colh,rgb(0xe2c27a,.95f));
+            for(int i=0;i<45;i++){
+                float gy=ground-3-(float)((i*37)%263)/263.0f*fmaxf(0,colh-5);
+                float gx=colx-31+(float)((i*19)%62);
+                if(colh>8 && gy>ground-colh+2)cv_circle(&C,gx,gy,1.4f,rgb(0xa77e3d,.65f));
+            }
+            /* A level guide makes the height comparison easy to read. */
+            for(float xx=colx+colw/2+5;xx<right;xx+=16)
+                cv_line(&C,xx,ground-colh,fminf(xx+8,right),ground-colh,1,rgb(0xffe6a8,.32f));
+        }
+        total=0;
+        for(int j=0;j<count;j++)total+=fmax(2*SAND_HALF_WIDTH[ids[j]]*SAND[ids[j]].metres*scale,text_width(names[ids[j]],20));
+        float gap=(float)(right-left-total)/(count+1);
+        float cursor=left+gap;
+        for(int j=0;j<count;j++){
+            int id=ids[j];
+            float h=(float)(SAND[id].metres*scale);
+            float slot=(float)fmax(2*SAND_HALF_WIDTH[id]*h,text_width(names[id],20));
+            float x=cursor+slot/2;
+            int future=!done && id==next;
+            draw_sand_silhouette_style(id,x,ground,h,future);
+            cv_text_center(&C,x,ground+29,names[id],20,rgb(0xffffff,future?.67f:.9f));
+            cursor+=slot+gap;
+        }
+        cv_text_center(&C,colx,ground+29,"your sand",20,rgb(0xffe6a8,.95f));
+        cv_line(&C,60,ground+1,605,ground+1,2,rgb(0xc9d6ff,.45f));
+        if (!done) {
+            char nh[48], label[100];
+            sand_length_text(nh,sizeof nh,target_m);
+            snprintf(label,sizeof label,"Faint outline: next stop, %s",nh);
+            cv_text_center(&C,332,269,label,18,rgb(0xc9d6ff,.75f));
+        }
     } else {
-        draw_sand_silhouette(show, 200, ground - 70, 180);
-        cv_text_center(&C, 200, ground - 30, SAND[show].name, 24, rgb(0xffffff, 0.85f));
-        draw_sand_silhouette(next, 500, ground - 70, 180);
-        cv_text_center(&C, 500, ground - 30, SAND[next].name, 24, rgb(0xffffff, 0.85f));
-        cv_rrect(&C, 110, ground - 8, 480, 16, 8, rgb(0xffffff, 0.10f));
-        float overall = clampf((float)(metres / target_m), 0, 1);
-        if (overall > 0) cv_rrect(&C, 110, ground - 8, 480 * overall, 16, 8, rgb(0xe2c27a, 0.95f));
-        cv_text_center(&C, 350, ground + 32, "laid out from London", 22, rgb(0xffffff, 0.75f));
+        /* Distance stage: horizontal map with the same linear scale throughout. */
+        float x0=100, x1=550;
+        double scale=(x1-x0)*.92/zoom_range;
+        float road=440;
+        cv_text_center(&C,332,278,"A journey from London",24,rgb(0xc9d6ff,.95f));
+        for(int j=0;j<5;j++){
+            float yy=310+j*43;
+            cv_line(&C,65,yy,600,yy,1,rgb(0xc9d6ff,.07f));
+        }
+        for(int j=0;j<11;j++){
+            float xx=65+j*53.5f;
+            cv_line(&C,xx,305,xx,485,1,rgb(0xc9d6ff,.07f));
+        }
+        cv_rrect(&C,x0,road-7,x1-x0,14,7,rgb(0xc9d6ff,.15f));
+        float sandx=x0+(float)(metres*scale);
+        if(sandx>x0)cv_rect(&C,x0,road-7,sandx-x0,14,rgb(0xe2c27a,1));
+        cv_circle(&C,sandx,road,10,rgb(0xffe6a8,1));
+        cv_circle(&C,x0,road,7,rgb(0x83b7bd,1));
+        cv_text_center(&C,x0,road+35,"London",20,rgb(0xc9d6ff,1));
+
+        int ids[2],count=0;
+        if(passed>=0 && !SAND[passed].height)ids[count++]=passed;
+        if(!done)ids[count++]=next;
+        if(done && count==0)ids[count++]=15;
+        for(int j=0;j<count;j++){
+            int id=ids[j];
+            float x=x0+(float)(SAND[id].metres*scale);
+            int future=!done && id==next;
+            float ih=92;
+            /* Landmarks are map symbols; their positions encode distance. */
+            float icon_base=road-16;
+            draw_sand_silhouette_style(id,x,icon_base,ih,future);
+            cv_circle(&C,x,road,5,future?rgb(0xb8c8f0,.75f):rgb(0x83b7bd,1));
+            float label_y= j==0 && count==2 ? 510 : 552;
+            cv_line(&C,x,road+10,x,label_y-25,1,rgb(0xc9d6ff,.22f));
+            char label[100];
+            snprintf(label,sizeof label,"%s%s",future?"Next: ":"Reached: ",SAND[id].name);
+            float half=text_width(label,20)/2;
+            cv_text_center(&C,clampf(x,55+half,610-half),label_y,label,20,rgb(0xffffff,future?.7f:.95f));
+        }
+        cv_text_center(&C,332,583,"Map positions are to scale; landmark icons are symbols",16,rgb(0xc9d6ff,.6f));
     }
 
     float px = 670;
@@ -1197,6 +1230,19 @@ static void gl_present(mgs_gl *g) {
     glBindFramebuffer(GL_FRAMEBUFFER, g->headless ? hfbo : mgs_gl_target(g));
     int dw = g->headless ? W : g->w, dh = g->headless ? H : g->h;
     glViewport(0, 0, dw, dh);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glStencilMask(0xff);
+    glClearColor(0.035f, 0.055f, 0.16f, 1.0f);
+    glClearDepthf(1.0f);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, C.p);
     glUseProgram(prog); glBindVertexArray(vao);
@@ -1296,6 +1342,7 @@ int main(int argc, char **argv) {
         sigaction(SIGINT, &sa, 0); sigaction(SIGTERM, &sa, 0); sigaction(SIGHUP, &sa, 0);
     }
     setvbuf(stdout, 0, _IOLBF, 0);
+    vortex_prime_value = vortex_get_prime;
     C.w = W; C.h = H; C.p = malloc((size_t)W * H * 4);
     text_defer = 1;
     stars_init();
@@ -1435,6 +1482,8 @@ int main(int argc, char **argv) {
                 pthread_mutex_unlock(&G.mx);
             }
         }
+        if (!intro && !waiting_start) vortex_update(frame_dt);
+        text_n = 0;
         if (!intro && !waiting_start && subject == 1) check_milestones(&s);
         if (!intro && !waiting_start && subject == 3) check_prime_milestones();
         if (!intro && !waiting_start) check_sand();
