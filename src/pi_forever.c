@@ -1259,6 +1259,18 @@ int main(int argc, char **argv) {
             frame++;
             if (shot && frame == shot_frame) save_ppm(&g, shot);
             if (!headless) mgs_gl_swap(&g);
+            if (!headless) {
+                static double menu_next30;
+                double tn = now_s();
+                if (menu_next30 == 0) menu_next30 = tn;
+                menu_next30 += 1.0 / 30.0;
+                if (menu_next30 < tn) menu_next30 = tn;
+                double wait = menu_next30 - tn;
+                if (wait > 0.0005) {
+                    struct timespec ts = { (time_t)wait, (long)((wait - (time_t)wait) * 1e9) };
+                    nanosleep(&ts, 0);
+                }
+            }
             if (seconds > 0 && now_s() - start >= seconds) break;
             continue;
         }
