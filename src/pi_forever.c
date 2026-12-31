@@ -571,7 +571,7 @@ static void draw_hints(float dt) {
 /* ---------------------------------------------------------------- GL present */
 static GLuint prog, tex, vao, hfbo, htex;
 static void gl_setup(void) {
-    const char *vs[] = { "#version 310 es\nout vec2 uv;\nvoid main(){ vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); uv = vec2(p.x, 1.0 - p.y); gl_Position = vec4(p * 2.0 - 1.0, 0, 1); }\n", 0 };
+    const char *vs[] = { "#version 310 es\nout vec2 uv;\nvoid main(){ vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); uv = vec2(p.x, p.y); gl_Position = vec4(p * 2.0 - 1.0, 0, 1); }\n", 0 };
     const char *fs[] = { "#version 310 es\nprecision mediump float;\nin vec2 uv; out vec4 o; uniform sampler2D t;\nvoid main(){ o = vec4(texture(t, uv).rgb, 1); }\n", 0 };
     prog = mgs_gl_program("blit", vs, fs);
     glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex);
@@ -601,7 +601,10 @@ static int save_ppm(mgs_gl *g, const char *path) {
     glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     FILE *f = fopen(path, "wb"); if (!f) { perror(path); return -1; }
     fprintf(f, "P6\n%d %d\n255\n", W, H);
-    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) fwrite(rgba + ((size_t)(H - 1 - y) * W + x) * 4, 1, 3, f);
+    for (int y = 0; y < H; y++) {
+        int srcy = g->headless ? y : (H - 1 - y);
+        for (int x = 0; x < W; x++) fwrite(rgba + ((size_t)srcy * W + x) * 4, 1, 3, f);
+    }
     free(rgba);
     fclose(f); return 0;
 }
@@ -665,7 +668,7 @@ int main(int argc, char **argv) {
     mgs_input in; memset(&in, 0, sizeof in);
     if (!headless) mgs_input_init(&in);
     gen_start(&G);
-    mgs_audio_init(headless ? 0 : 1, &music_cb, 7);
+    mgs_audio_init((headless || getenv("MGS_MUTE")) ? 0 : 1, &music_cb, 7);
     printf("pi-forever: ready. A skip intro, LB/RB view, Y dashboard, X power, Start mute, Back/Guide quit\n");
 
     const double DT = 1.0 / 60.0;
