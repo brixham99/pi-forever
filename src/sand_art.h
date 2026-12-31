@@ -248,7 +248,7 @@ static void sand_eiffel(sand_art a) {
 }
 
 static void draw_sand_silhouette_style(int i,float x,float ground,float h,int outline) {
-    if(h<1) return;
+    if(!isfinite(x)||!isfinite(ground)||!isfinite(h)||h<1) return;
     sand_art a={x,ground,h};
     static uint8_t *scratch;
     if(!scratch) {
@@ -265,6 +265,7 @@ static void draw_sand_silhouette_style(int i,float x,float ground,float h,int ou
     if(y0<0)y0=0;
     if(x1>=W)x1=W-1;
     if(y1>=H)y1=H-1;
+    if(x0>x1||y0>y1) return;
     for(int y=y0;y<=y1;y++)memset(scratch+((size_t)y*W+x0)*4,0,(size_t)(x1-x0+1)*4);
     uint8_t *saved=C.p; C.p=scratch;
     if(i==10)sand_eiffel(a);else sand_art_draw(i,a);

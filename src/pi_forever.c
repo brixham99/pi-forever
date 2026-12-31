@@ -1168,10 +1168,12 @@ static void draw_sand(const snap *s, float t) {
             float ih=92;
             /* Landmarks are map symbols; their positions encode distance. */
             float icon_base=road-16;
-            draw_sand_silhouette_style(id,x,icon_base,ih,future);
-            cv_circle(&C,x,road,5,future?rgb(0xb8c8f0,.75f):rgb(0x83b7bd,1));
+            if(x <= 615) {
+                draw_sand_silhouette_style(id,x,icon_base,ih,future);
+                cv_circle(&C,x,road,5,future?rgb(0xb8c8f0,.75f):rgb(0x83b7bd,1));
+            }
             float label_y= j==0 && count==2 ? 510 : 552;
-            cv_line(&C,x,road+10,x,label_y-25,1,rgb(0xc9d6ff,.22f));
+            if(x <= 615) cv_line(&C,x,road+10,x,label_y-25,1,rgb(0xc9d6ff,.22f));
             char label[100];
             snprintf(label,sizeof label,"%s%s",future?"Next: ":"Reached: ",SAND[id].name);
             float half=text_width(label,20)/2;
