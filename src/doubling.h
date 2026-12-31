@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <time.h>
 #include <pthread.h>
+#include <sys/resource.h>
 #include <stdatomic.h>
 
 #define DB_WIN 384
@@ -115,7 +116,7 @@ static int db_over_memory(doubling_gen *g) {
     return over;
 }
 
-static void *doubling_main(void *arg) {
+static void *doubling_main(void *arg) { setpriority(PRIO_PROCESS, 0, 10);
     doubling_gen *g = arg;
     bz_set(&g->cur, 1);
     g->dcap = 16;

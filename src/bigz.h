@@ -3,6 +3,7 @@
  * which is split across threads at the top level of the binary splitting. */
 #include <stdint.h>
 #include <pthread.h>
+#include <sys/resource.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -106,7 +107,7 @@ static int bz_threads = 1;          /* threads allowed for large multiplications
 static int bz_par_depth = 0;
 static void bz_mul(bz *r, const bz *a, const bz *b);
 typedef struct { bz *r; const bz *a, *b; } muljob;
-static void *muljob_run(void *p) { muljob *j = p; bz_mul(j->r, j->a, j->b); return 0; }
+static void *muljob_run(void *p) { setpriority(PRIO_PROCESS, 0, 10); muljob *j = p; bz_mul(j->r, j->a, j->b); return 0; }
 
 static void bz_mul(bz *r, const bz *a, const bz *b);
 

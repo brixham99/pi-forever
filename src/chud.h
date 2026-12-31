@@ -2,6 +2,7 @@
  * pi = 426880 * sqrt(10005) * Q / T. */
 #include "bigz.h"
 #include <pthread.h>
+#include <sys/resource.h>
 #include <math.h>
 
 typedef struct { bz P, Q, T; } bs3;
@@ -56,7 +57,7 @@ static void bs_range(bsn *r, uint64_t a, uint64_t b) {
 }
 
 typedef struct { uint64_t a, b; bsn r; } bsjob;
-static void *bs_worker(void *p) { bsjob *j = p; bs_range(&j->r, j->a, j->b); return 0; }
+static void *bs_worker(void *p) { setpriority(PRIO_PROCESS, 0, 10); bsjob *j = p; bs_range(&j->r, j->a, j->b); return 0; }
 
 static char *chud_pi(size_t ndigits, int threads, double *secs) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);

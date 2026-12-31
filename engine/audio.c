@@ -9,9 +9,10 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #include <time.h>
+#include <sys/resource.h>
 
 #define NV 96
-#define BLK 256
+#define BLK 1024
 #define QN 256
 #define TAU 6.2831853f
 
@@ -243,7 +244,7 @@ static int open_out(void) {
         pa_new = dlsym(lib, "pa_simple_new"); pa_write = dlsym(lib, "pa_simple_write"); pa_free = dlsym(lib, "pa_simple_free");
         if (pa_new && pa_write && pa_free) {
             pa_ss ss = { 3 /* S16LE */, MGS_SR, 2 };
-            pa_ba ba = { (uint32_t)-1, 1920 * 4, (uint32_t)-1, BLK * 4, (uint32_t)-1 };   /* ~40 ms target */
+            pa_ba ba = { (uint32_t)-1, 4096 * 4, (uint32_t)-1, BLK * 4, (uint32_t)-1 };   /* ~85 ms target */
             int err = 0;
             g_pa = pa_new(0, "The Shire", 1, 0, "game", &ss, 0, &ba, &err);
             if (g_pa) { snprintf(g_dev, sizeof g_dev, "pulse/PipeWire default sink"); return 1; }
@@ -258,7 +259,7 @@ static int open_out(void) {
     for (int i = 0; i < 4; i++) {
         if (!names[i] || !strncmp(names[i], "pulse", 5)) continue;
         if (al_open(&g_al, names[i], 0, 0) < 0) { g_al = 0; continue; }
-        if (al_params(g_al, 2 /* S16_LE */, 3 /* RW interleaved */, 2, MGS_SR, 1, 30000) < 0) { al_close(g_al); g_al = 0; continue; }
+        if (al_params(g_al, 2 /* S16_LE */, 3 /* RW interleaved */, 2, MGS_SR, 1, 85000) < 0) { al_close(g_al); g_al = 0; continue; }
         snprintf(g_dev, sizeof g_dev, "alsa:%s", names[i]);
         return 1;
     }
@@ -270,6 +271,7 @@ static long g_blocks, g_errs; static double g_rmax;
 static double a_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 static void *audio_thread(void *arg) {
     (void)arg;
+    setpriority(PRIO_PROCESS, 0, -5); /* best effort */
     if (!open_out()) { printf("audio: no output device, running mute\n"); return 0; }
     printf("audio: %s, 48 kHz stereo, %d-frame blocks\n", g_dev, BLK);
     int16_t buf[BLK * 2];

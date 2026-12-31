@@ -1,4 +1,5 @@
 #include <pthread.h>
+#include <sys/resource.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -69,7 +70,7 @@ static int gen_over_memory(gen *g, size_t target) {
     return 0;
 }
 
-static void *gen_main(void *arg) {
+static void *gen_main(void *arg) { setpriority(PRIO_PROCESS, 0, 10);
     gen *g = arg;
     size_t target = 2000;
     double last = gnow();

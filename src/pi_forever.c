@@ -974,13 +974,44 @@ static const sand_mark SAND[] = {
 };
 static int sand_n = 16;
 static int sand_seen = -1;
-static double sand_metres(double digits) { return digits * 0.0005; }
+static uint64_t sand_dbl_exp(double sh) { return sh >= 1.0 ? (uint64_t)floor(sh) - 1 : 0; }
+static double sand_metres_for(double sh) {
+    if (subject == 4) {
+        uint64_t e = sand_dbl_exp(sh);
+        if (e > 900) return 1e270;
+        return ldexp(0.0005, (int)e);
+    }
+    return floor(sh) * 0.0005;
+}
+static void sand_dbl_grains_text(char *buf, size_t n, uint64_t e) {
+    if (e <= 19) {
+        char c[32]; fmt_commas(c, 1ULL << e);
+        snprintf(buf, n, "2^%llu grains (%s)", (unsigned long long)e, c);
+    } else if (e < 30) {
+        snprintf(buf, n, "2^%llu grains, about %.1f million", (unsigned long long)e, ldexp(1.0, (int)e) / 1e6);
+    } else if (e < 40) {
+        snprintf(buf, n, "2^%llu grains, about %.1f billion", (unsigned long long)e, ldexp(1.0, (int)e) / 1e9);
+    } else if (e < 50) {
+        snprintf(buf, n, "2^%llu grains, about %.1f trillion", (unsigned long long)e, ldexp(1.0, (int)e) / 1e12);
+    } else if (e < 60) {
+        snprintf(buf, n, "2^%llu grains, about %.1f quadrillion", (unsigned long long)e, ldexp(1.0, (int)e) / 1e15);
+    } else if (e < 70) {
+        snprintf(buf, n, "2^%llu grains, about %.1f quintillion", (unsigned long long)e, ldexp(1.0, (int)e) / 1e18);
+    } else {
+        uint64_t digs = (uint64_t)floor((double)e * 0.3010299956639812) + 1;
+        char c[32]; fmt_commas(c, digs);
+        snprintf(buf, n, "2^%llu grains (%s digits)", (unsigned long long)e, c);
+    }
+}
 static void sand_length_text(char *buf, size_t n, double metres) {
     if (metres < 0.01) snprintf(buf, n, "%.1f mm", metres * 1000.0);
     else if (metres < 1.0) snprintf(buf, n, "%.1f cm", metres * 100.0);
     else if (metres < 1000.0) snprintf(buf, n, "%.1f m", metres);
     else if (metres < 1000000.0) snprintf(buf, n, "%.1f km", metres / 1000.0);
-    else snprintf(buf, n, "%.0f km", metres / 1000.0);
+    else if (metres < 1e12) snprintf(buf, n, "%.0f km", metres / 1000.0);
+    else if (metres < 9.461e15) snprintf(buf, n, "%.1f million km", metres / 1e9);
+    else if (metres < 9.461e21) snprintf(buf, n, "%.1f light-years", metres / 9.461e15);
+    else snprintf(buf, n, "beyond the Milky Way!");
 }
 static void sand_eta_text(char *buf, size_t n, double seconds) {
     if (seconds < 90) snprintf(buf, n, "about %.0f seconds", seconds);
@@ -990,9 +1021,9 @@ static void sand_eta_text(char *buf, size_t n, double seconds) {
     else snprintf(buf, n, "about %.0f years", seconds / (86400.0 * 365.25));
 }
 static void check_sand(void) {
-    double digits = shown;
+    double metres = sand_metres_for(shown);
     int passed = -1;
-    for (int i = 0; i < sand_n; i++) if (digits * 0.0005 >= SAND[i].metres) passed = i;
+    for (int i = 0; i < sand_n; i++) if (metres >= SAND[i].metres) passed = i;
     if (passed > sand_seen) {
         sand_seen = passed;
         mile_set("The sand is %s", SAND[passed].phrase);
@@ -1002,7 +1033,8 @@ static void check_sand(void) {
 static void draw_sand(const snap *s, float t) {
     draw_background(t, 0);
     double digits = floor(shown);
-    double metres = sand_metres(digits);
+    uint64_t dbl_exp = sand_dbl_exp(shown);
+    double metres = sand_metres_for(shown);
     int passed = -1;
     for (int i = 0; i < sand_n; i++) if (metres >= SAND[i].metres) passed = i;
     int next = passed + 1;
@@ -1010,12 +1042,21 @@ static void draw_sand(const snap *s, float t) {
     if (done) next = sand_n - 1;
     int show = passed >= 0 ? passed : 0;
     cv_text_center(&C, W / 2, 128, "How long is your line of sand?", 42, rgb(0xffffff, 0.96f));
-    cv_text_center(&C, W / 2, 164, subject == 4 ? "If each doubling were a grain of sand, about half a millimetre... this is how far you'd get." : subject == 3 ? "If each prime were a grain of sand, about half a millimetre... this is how far you'd get." : "If each digit were a grain of sand, about half a millimetre... this is how far you'd get.", 23, rgb(0xc9d6ff, 0.9f));
-    char len[48], line[192], num[40];
+    cv_text_center(&C, W / 2, 164, subject == 4 ? "Start with 1 grain (0.5 mm) and double the sand every step: 2^n grains!" : subject == 3 ? "If each prime were a grain of sand, about half a millimetre... this is how far you'd get." : "If each digit were a grain of sand, about half a millimetre... this is how far you'd get.", 23, rgb(0xc9d6ff, 0.9f));
+    char len[64], line[224], num[40];
     sand_length_text(len, sizeof len, metres);
-    if (passed >= 0) snprintf(line, sizeof line, "%s  -  %s", len, SAND[passed].phrase);
-    else snprintf(line, sizeof line, "%s  -  shorter than a hamster", len);
-    cv_text_center(&C, W / 2, 212, line, 36, rgb(0xfff1a8, 1));
+    if (subject == 4) {
+        char gtxt[96]; sand_dbl_grains_text(gtxt, sizeof gtxt, dbl_exp);
+        if (done) snprintf(line, sizeof line, "%s  -  %s", gtxt, dbl_exp >= 101 ? "wider than the observable universe!" : dbl_exp >= 65 ? "past a light-year!" : dbl_exp >= 49 ? "past the Sun!" : "past the Moon!");
+        else if (passed >= 0) snprintf(line, sizeof line, "%s (%s)  -  %s", gtxt, len, SAND[passed].phrase);
+        else snprintf(line, sizeof line, "%s (%s)  -  shorter than a hamster", gtxt, len);
+    } else {
+        if (passed >= 0) snprintf(line, sizeof line, "%s  -  %s", len, SAND[passed].phrase);
+        else snprintf(line, sizeof line, "%s  -  shorter than a hamster", len);
+    }
+    float hs = 34;
+    while (hs > 18 && text_width(line, hs) > W - 80) hs -= 1;
+    cv_text_center(&C, W / 2, 212, line, hs, rgb(0xfff1a8, 1));
 
     double prev_m = passed >= 0 ? SAND[passed].metres : 0;
     double target_m = SAND[next].metres;
@@ -1025,7 +1066,9 @@ static void draw_sand(const snap *s, float t) {
     static float zoom_t = -1;
     static int zoom_height = -1;
     int is_height = SAND[next].height;
-    double wanted = fmax(target_m, metres);
+    /* Keep the linear map well-behaved once doubling races past the Moon. */
+    double vis_metres = (done && metres > SAND[sand_n - 1].metres) ? SAND[sand_n - 1].metres : metres;
+    double wanted = fmax(target_m, vis_metres);
     float zdt = zoom_t < 0 ? 0 : t - zoom_t;
     zoom_t = t;
     if (zoom_range <= 0 || zoom_height != is_height || zdt < 0) zoom_range = wanted;
@@ -1033,7 +1076,7 @@ static void draw_sand(const snap *s, float t) {
         if (zdt > .25f) zdt = .25f;
         double e = 1.0 - exp(-zdt / .25);
         zoom_range = exp(log(zoom_range) + (log(wanted) - log(zoom_range)) * e);
-        if (metres > zoom_range) zoom_range = metres;
+        if (vis_metres > zoom_range) zoom_range = vis_metres;
     }
     zoom_height = is_height;
 
@@ -1108,7 +1151,7 @@ static void draw_sand(const snap *s, float t) {
             cv_line(&C,xx,305,xx,485,1,rgb(0xc9d6ff,.07f));
         }
         cv_rrect(&C,x0,road-7,x1-x0,14,7,rgb(0xc9d6ff,.15f));
-        float sandx=x0+(float)(metres*scale);
+        float sandx=x0+(float)(vis_metres*scale);
         if(sandx>x0)cv_rect(&C,x0,road-7,sandx-x0,14,rgb(0xe2c27a,1));
         cv_circle(&C,sandx,road,10,rgb(0xffe6a8,1));
         cv_circle(&C,x0,road,7,rgb(0x83b7bd,1));
@@ -1142,8 +1185,10 @@ static void draw_sand(const snap *s, float t) {
     cv_text(&C, px, 285, done ? "You reached" : "Next stop", 24, rgb(0xaebcff, 1));
     cv_text(&C, px, 330, SAND[next].name, 38, rgb(0xffffff, 1));
     char need[48]; sand_length_text(need, sizeof need, SAND[next].metres);
+    uint64_t need_exp = (uint64_t)ceil(log2(SAND[next].metres / 0.0005) - 1e-9);
     fmt_commas(num, (uint64_t)ceil(SAND[next].metres / 0.0005 - 1e-6));
-    snprintf(line, sizeof line, subject == 3 ? "%s  (%s primes)" : subject == 4 ? "%s  (%s doublings)" : "%s  (%s digits)", need, num);
+    if (subject == 4) snprintf(line, sizeof line, "%s  (at 2^%llu, %llu doublings)", need, (unsigned long long)need_exp, (unsigned long long)need_exp);
+    else snprintf(line, sizeof line, subject == 3 ? "%s  (%s primes)" : "%s  (%s digits)", need, num);
     cv_text(&C, px, 367, line, 23, rgb(0xc9d6ff, 0.9f));
     cv_rrect(&C, px, 388, 510, 18, 9, rgb(0xffffff, 0.12f));
     if (frac > 0) cv_rrect(&C, px, 388, 510 * frac, 18, 9, rgb(0x6bdc6b, 0.95f));
@@ -1151,12 +1196,12 @@ static void draw_sand(const snap *s, float t) {
     double rate = era_rate();
     if (era_full() && s->dps > 0) rate = s->dps;
     if (s->paused) rate = s->slow_stop ? 0 : fmin(rate, s->dps);
-    double need_digits = fmax(0, SAND[next].metres / 0.0005 - digits);
+    double need_steps = subject == 4 ? fmax(0.0, (double)need_exp - (double)dbl_exp) : fmax(0, SAND[next].metres / 0.0005 - digits);
     char eta[64];
-    if (done) snprintf(line, sizeof line, "All the way to the Moon!");
+    if (done) snprintf(line, sizeof line, subject == 4 ? "Reached the Moon at 2^40! (%s)" : "All the way to the Moon!", len);
     else if (rate <= 0) snprintf(line, sizeof line, "%s: no time estimate right now", SAND[next].name);
     else {
-        sand_eta_text(eta, sizeof eta, need_digits / rate);
+        sand_eta_text(eta, sizeof eta, need_steps / rate);
         snprintf(line, sizeof line, "%s in %s", SAND[next].name, eta);
         if (line[0] >= 'a' && line[0] <= 'z') line[0] -= 'a' - 'A';
     }
@@ -1165,14 +1210,15 @@ static void draw_sand(const snap *s, float t) {
     cv_text(&C, px, 452, line, es, rgb(0xfff1a8, 0.95f));
     snprintf(line, sizeof line, "if %s speed stayed the same", ERAS[era].name);
     cv_text(&C, px, 486, line, 20, rgb(0xc9d6ff, 0.85f));
-    if (!SAND[next].height) cv_text(&C, px, 526, "A far next stop: too big for this Pi's memory", 20, rgb(0xffd0a0, 0.9f));
-    else cv_text(&C, px, 526, subject == 4 ? "Each doubling adds one grain to the line" : subject == 3 ? "The search keeps going, and only recent primes are kept" : "Bigger rounds get slower as the digits grow", 20, rgb(0xc9d6ff, 0.75f));
+    if (subject == 4) cv_text(&C, px, 526, "Each doubling doubles the grains - Moon at step 40!", 20, rgb(0xc9d6ff, 0.85f));
+    else if (!SAND[next].height) cv_text(&C, px, 526, "A far next stop: too big for this Pi's memory", 20, rgb(0xffd0a0, 0.9f));
+    else cv_text(&C, px, 526, subject == 3 ? "The search keeps going, and only recent primes are kept" : "Bigger rounds get slower as the digits grow", 20, rgb(0xc9d6ff, 0.75f));
 
     if (s->paused) {
         cv_text_center(&C, W / 2, 632, subject == 2 ? "Memory limit reached. Every digit so far is safe, and we have stopped finding more." : "Memory limit reached. Every digit is safe; pi now continues more slowly.", 22, rgb(0xffd93d, 0.95f));
     } else {
-        cv_text_center(&C, W / 2, 632, subject == 3 ? "Each prime is one grain. The line grows as more primes are found." : "This Pi can hold all the height milestones. Tring alone needs 97 million digits.", 21, rgb(0xc9d6ff, 0.8f));
-        cv_text_center(&C, W / 2, 660, subject == 3 ? "Only recent primes are kept, so the search can carry on." : "Those digits take 97 MB to store, and working them out needs much more memory.", 20, rgb(0xc9d6ff, 0.7f));
+        cv_text_center(&C, W / 2, 632, subject == 4 ? "Doubling races through every milestone: 2^12 grains pass a person, 2^30 pass Paris, 2^40 reach the Moon!" : subject == 3 ? "Each prime is one grain. The line grows as more primes are found." : "This Pi can hold all the height milestones. Tring alone needs 97 million digits.", 21, rgb(0xc9d6ff, 0.8f));
+        cv_text_center(&C, W / 2, 660, subject == 4 ? "Every single doubling doubles the entire line of sand." : subject == 3 ? "Only recent primes are kept, so the search can carry on." : "Those digits take 97 MB to store, and working them out needs much more memory.", 20, rgb(0xc9d6ff, 0.7f));
     }
 }
 
@@ -1397,53 +1443,104 @@ static int save_ppm(mgs_gl *g, const char *path) {
 }
 
 
-/* gentle pentatonic melody driven by the shown digits, plus a soft pad */
-static atomic_int music_digit = 3;
+/* Steady, activity-independent pentatonic melody + soft pad.
+ * Each subject has its own ring buffer seeded with its real opening digits and
+ * topped up as new digits are computed. The audio thread advances its own
+ * playhead at a fixed tempo regardless of compute speed, era, view, or CPU load. */
+#define MUSIC_BUF_CAP 4096
+static uint8_t music_buf[5][MUSIC_BUF_CAP];
+static atomic_uint_fast64_t music_buf_n[5];
 static atomic_int music_subject = 1;
-static atomic_int music_twin = 0;
 static float pad_ph[3];
-static void music_note(float freq, float amp, float dur) {
+
+static void music_init_buffers(void) {
+    static const uint8_t pi_seed[64] = {
+        3,1,4,1,5,9,2,6,5,3,5,8,9,7,9,3,2,3,8,4,6,2,6,4,3,3,8,3,2,7,9,5,
+        0,2,8,8,4,1,9,7,1,6,9,3,9,9,3,7,5,1,0,5,8,2,0,9,7,4,9,4,4,5,9,2
+    };
+    static const uint8_t phi_seed[64] = {
+        1,6,1,8,0,3,3,9,8,8,7,4,9,8,9,4,8,4,8,2,0,4,5,8,6,8,3,4,3,6,5,6,
+        3,8,1,1,7,7,2,0,3,0,9,1,7,9,8,0,5,7,6,2,8,6,2,1,3,5,4,4,8,6,2,2
+    };
+    static const uint8_t prime_seed[64] = {
+        2,3,5,7,1,3,7,9,3,9,1,7,1,3,7,3,9,1,7,1,3,9,3,9,7,1,3,7,9,3,7,1,
+        7,9,9,1,7,3,7,3,9,1,1,3,7,9,3,7,7,9,3,9,1,1,7,3,9,1,7,1,3,9,7,1
+    };
+    for (int i = 0; i < 64; i++) {
+        music_buf[0][i] = pi_seed[i];
+        music_buf[1][i] = pi_seed[i];
+        music_buf[2][i] = phi_seed[i];
+        music_buf[3][i] = prime_seed[i];
+        music_buf[4][i] = (uint8_t)(i % 8);
+    }
+    for (int k = 0; k < 5; k++) atomic_store(&music_buf_n[k], 64);
+}
+
+static void music_push_digit(int subj, int d) {
+    if (subj < 1 || subj > 4) return;
+    uint64_t n = atomic_load_explicit(&music_buf_n[subj], memory_order_relaxed);
+    music_buf[subj][n % MUSIC_BUF_CAP] = (uint8_t)(d % 10);
+    atomic_store_explicit(&music_buf_n[subj], n + 1, memory_order_release);
+}
+
+static void music_note(float freq, float amp, float dur, float delay) {
     mgs_voice *v = mgs_voice_new();
     v->src = MGS_OSC; v->filt = MGS_F_NONE;
+    v->delay = delay > 0 ? delay : 0;
     v->f0 = freq; v->f1 = freq;
     v->dur = dur; v->att = 0.04f; v->rel = dur * 0.7f; v->decay = 0.4f;
     v->amp = amp; v->pan = 0; v->rev = 0.35f; v->h2 = 0.15f;
 }
+
 static void music_tick(float dt) {
-    static float acc = 0;
-    acc += dt;
-    int ms = atomic_load(&music_subject);
-    float step = ms == 2 ? 0.62f : ms == 3 ? 0.72f : ms == 4 ? 0.50f : 0.48f;
-    if (acc < step) return;
-    acc -= step;
-    int d = atomic_load(&music_digit);
-    int golden = atomic_load(&music_subject) == 2;
-    int primes = atomic_load(&music_subject) == 3;
-    static const int pent[5] = {0, 2, 4, 7, 9};
-    static const int soft[5] = {0, 3, 5, 7, 10}; /* gentler minor colour for the golden ratio */
-    static const int prime_scale[5] = {0, 2, 5, 7, 9};
-    const int *scale = primes ? prime_scale : golden ? soft : pent;
-    int semi = scale[d % 5] + 12 * (d / 5);
-    if (golden) semi -= 5;
-    if (primes) semi -= 2;
-    float freq = 261.63f * powf(2.0f, semi / 12.0f);
-    if (ms != 4) {
-        music_note(freq, primes ? 0.06f : golden ? 0.07f : 0.10f, primes ? 2.1f : golden ? 1.8f : 1.3f);
-        if ((d & 1) == 0) music_note(freq * 0.5f, golden || primes ? 0.03f : 0.04f, 1.8f);
-    }
-    if (primes && atomic_exchange(&music_twin, 0)) {
-        music_note(freq * 2.0f, 0.05f, 1.4f);
-        music_note(freq * 2.5f, 0.035f, 1.6f);
-    }
-    if (ms == 4) {
-        /* Gentle rising octave: each doubling lifts the note, then it settles back. */
-        static int rise;
-        static const int climb[8] = {0, 2, 4, 5, 7, 9, 11, 12};
-        int semis = climb[rise % 8];
-        rise++;
-        float f = 196.00f * powf(2.0f, semis / 12.0f);
-        music_note(f, 0.055f, 1.6f);
-        if (semis == 12) music_note(f * 0.5f, 0.03f, 2.0f);
+    static double acc = 0;
+    static uint64_t play_pos[5];
+    static int last_ms = -1;
+    int ms = atomic_load_explicit(&music_subject, memory_order_relaxed);
+    if (ms < 0 || ms > 4) ms = 1;
+    if (ms != last_ms) { last_ms = ms; }
+    double step = ms == 2 ? 0.62 : ms == 3 ? 0.72 : ms == 4 ? 0.50 : 0.48;
+    double elapsed = acc;
+    acc += (double)dt;
+    while (acc >= step) {
+        float delay = (float)(step - elapsed);
+        if (delay < 0) delay = 0;
+        if (delay >= dt) delay = dt - 1.0f / MGS_SR;
+        acc -= step;
+        elapsed -= step;
+
+        uint64_t total = atomic_load_explicit(&music_buf_n[ms], memory_order_acquire);
+        uint64_t avail = total < MUSIC_BUF_CAP ? total : MUSIC_BUF_CAP;
+        if (avail == 0) avail = 1;
+        uint64_t pos = play_pos[ms]++;
+        int d = music_buf[ms][pos % avail] % 10;
+
+        int golden = ms == 2;
+        int primes = ms == 3;
+        static const int pent[5] = {0, 2, 4, 7, 9};
+        static const int soft[5] = {0, 3, 5, 7, 10}; /* gentler minor colour for the golden ratio */
+        static const int prime_scale[5] = {0, 2, 5, 7, 9};
+        const int *scale = primes ? prime_scale : golden ? soft : pent;
+        int semi = scale[d % 5] + 12 * (d / 5);
+        if (golden) semi -= 5;
+        if (primes) semi -= 2;
+        float freq = 261.63f * powf(2.0f, semi / 12.0f);
+        if (ms != 4) {
+            music_note(freq, primes ? 0.06f : golden ? 0.07f : 0.10f, primes ? 2.1f : golden ? 1.8f : 1.3f, delay);
+            if ((d & 1) == 0) music_note(freq * 0.5f, golden || primes ? 0.03f : 0.04f, 1.8f, delay);
+        }
+        if (primes && (pos % 8) == 7) {
+            /* Gentle, regular harmonic chime on every 8th beat, independent of compute speed. */
+            music_note(freq * 2.0f, 0.04f, 1.4f, delay);
+        }
+        if (ms == 4) {
+            /* Gentle rising octave: each beat lifts the note, then it settles back. */
+            static const int climb[8] = {0, 2, 4, 5, 7, 9, 11, 12};
+            int semis = climb[pos % 8];
+            float f = 196.00f * powf(2.0f, semis / 12.0f);
+            music_note(f, 0.055f, 1.6f, delay);
+            if (semis == 12) music_note(f * 0.5f, 0.03f, 2.0f, delay);
+        }
     }
 }
 static void music_bed(float *l, float *r, int n) {
@@ -1496,6 +1593,7 @@ int main(int argc, char **argv) {
     if (getenv("PF_SUBJECT")) subject = atoi(getenv("PF_SUBJECT"));
     else if (headless && !getenv("PF_MENU")) subject = 1; /* tests of pi stay on pi */
     if (subject >= 1 && subject <= 4) { G.subject = subject; atomic_store(&music_subject, subject); if ((headless && !getenv("PF_WAIT")) || getenv("PF_AUTOSTART")) { if (subject == 3) primes_start(&PG); else if (subject == 4) doubling_start(&DG); else { gen_start(&G); g_owner = subject; } started_for[subject] = 1; gen_started = 1; waiting_start = 0; } else waiting_start = 1; }
+    music_init_buffers();
     mgs_audio_init((headless || getenv("MGS_MUTE")) ? 0 : 1, &music_cb, 7);
     printf("pi-forever: ready. A skip intro, LB/RB view, Y dashboard, X time machine, Start mute, Back/Guide quit\n");
 
@@ -1658,27 +1756,27 @@ int main(int argc, char **argv) {
             pace_release(target, frame_dt);
         }
         {
+            static uint64_t fed_n[5] = { 64, 64, 64, 64, 64 };
             if (subject == 4) {
                 atomic_store(&DG.revealed, (uint64_t)shown);
-                db_item mit;
-                if (shown >= 1 && dbl_item((uint64_t)floor(shown) - 1, &mit))
-                    atomic_store(&music_digit, mit.last);
             } else if (subject == 3) {
                 atomic_store(&PG.revealed, (uint64_t)shown);
-                pr_item mit;
-                if (shown >= 1 && prime_item((uint64_t)shown, &mit)) {
-                    atomic_store(&music_digit, (int)(mit.p % 10));
-                    static uint64_t chimed;
-                    if (mit.twin && (uint64_t)shown != chimed) {
-                        chimed = (uint64_t)shown;
-                        atomic_store(&music_twin, 1);
+                if (s.n > fed_n[3]) {
+                    uint64_t end = s.n;
+                    uint64_t start_i = fed_n[3];
+                    if (end - start_i > 64) start_i = end - 64;
+                    for (uint64_t k = start_i; k < end; k++) {
+                        pr_item mit;
+                        if (prime_item(k + 1, &mit)) music_push_digit(3, (int)(mit.p % 10));
                     }
+                    fed_n[3] = end;
                 }
-            } else {
-                uint64_t idx = (uint64_t)shown;
-                pthread_mutex_lock(&G.mx);
-                if (idx < G.n) atomic_store(&music_digit, G.dig[idx]);
-                pthread_mutex_unlock(&G.mx);
+            } else if ((subject == 1 || subject == 2) && s.n > fed_n[subject]) {
+                uint64_t end = s.n;
+                uint64_t start_i = fed_n[subject];
+                if (end - start_i > 64) start_i = end - 64;
+                for (uint64_t k = start_i; k < end; k++) music_push_digit(subject, SNAP[k]);
+                fed_n[subject] = end;
             }
         }
         if (!intro && !waiting_start) vortex_update(frame_dt);

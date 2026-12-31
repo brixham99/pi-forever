@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <pthread.h>
+#include <sys/resource.h>
 #include <stdatomic.h>
 #include <math.h>
 
@@ -216,7 +217,7 @@ static int pr_next_sieve(primes_gen *g, int threads, uint64_t *out) {
     }
 }
 
-static void *primes_main(void *arg) {
+static void *primes_main(void *arg) { setpriority(PRIO_PROCESS, 0, 10);
     primes_gen *g = arg;
     g->next_cand = PR_SIEVE_LIMIT + 1;
     if ((g->next_cand & 1) == 0) g->next_cand++;
