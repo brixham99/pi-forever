@@ -41,7 +41,10 @@ static uint8_t *SNAP; static uint64_t SNAP_CAP;
 static void take_snap(snap *s) {
     pthread_mutex_lock(&G.mx);
     if (G.n > SNAP_CAP) { SNAP_CAP = G.n * 2 + 1024; SNAP = realloc(SNAP, SNAP_CAP); }
-    memcpy(SNAP, G.dig, G.n);
+    static uint64_t copied = 0;
+    if (G.n < copied) copied = 0;
+    if (G.n > copied) memcpy(SNAP + copied, G.dig + copied, G.n - copied);
+    copied = G.n;
     s->n = G.n; s->dps = G.dps; memcpy(s->count, G.count, sizeof s->count);
     s->best_run = G.best_run; s->best_digit = G.best_digit; s->best_pos = G.best_pos; s->mem = G.mem + G.n; s->steps = G.steps;
     s->paused = G.paused_mem;
@@ -65,8 +68,21 @@ static void fmt_time(char *out, double s) {
 static float star_x[90], star_y[90], star_p[90];
 static void stars_init(void) { uint32_t r = 12345; for (int i = 0; i < 90; i++) { r = r * 1664525u + 1013904223u; star_x[i] = (r >> 8) % W; r = r * 1664525u + 1013904223u; star_y[i] = (r >> 8) % H; r = r * 1664525u + 1013904223u; star_p[i] = (r >> 8) % 628 / 100.0f; } }
 static void draw_background(float t, int warm) {
-    if (warm) cv_background(&C, rgb(0x1b1140, 1), rgb(0x3a1d5c, 1), 900, 380, 620, rgb(0xff7ab8, 0.35f), t);
-    else cv_background(&C, rgb(0x0b1030, 1), rgb(0x1d1a55, 1), 420, 360, 700, rgb(0x3f6bff, 0.30f), t);
+    /* The gradient never changes; cache it and draw only the twinkling stars each frame. */
+    static uint8_t *cache[2];
+    int k = warm ? 1 : 0;
+    size_t bytes = (size_t)W * H * 4;
+    if (!cache[k]) {
+        cache[k] = malloc(bytes);
+        if (!cache[k]) { fprintf(stderr, "pi-forever: out of memory
+"); exit(1); }
+        uint8_t *saved = C.p;
+        C.p = cache[k];
+        if (k) cv_background(&C, rgb(0x1b1140, 1), rgb(0x3a1d5c, 1), 900, 380, 620, rgb(0xff7ab8, 0.35f), t);
+        else cv_background(&C, rgb(0x0b1030, 1), rgb(0x1d1a55, 1), 420, 360, 700, rgb(0x3f6bff, 0.30f), t);
+        C.p = saved;
+    }
+    memcpy(C.p, cache[k], bytes);
     for (int i = 0; i < 90; i++) {
         float a = 0.25f + 0.35f * (0.5f + 0.5f * sinf(t * 1.3f + star_p[i]));
         cv_circle(&C, star_x[i], star_y[i], 1.2f + (i % 3) * 0.6f, rgb(0xffffff, a));
@@ -1037,8 +1053,22 @@ static void milestone(const char *fmt, ...) { (void)fmt; }
 #include <stdarg.h>
 static void mile_set(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(mile_text, sizeof mile_text, fmt, ap); va_end(ap); mile_t = 6.0f; }
 static int find_seq(const snap *s, const char *seq, uint64_t from) {
+    /* Incremental search over numeric digits; cache a match once found. */
+    static int slot_found[2];
+    static uint64_t slot_next[2];
+    int slot = seq[0] == '1' ? 0 : 1;
+    if (slot_found[slot]) return slot_found[slot];
     size_t L = strlen(seq);
-    for (uint64_t i = from; i + L <= s->n; i++) { if (!memcmp(SNAP + i, seq, L)) return (int)(i + 1); }
+    uint8_t want[16];
+    for (size_t j = 0; j < L; j++) want[j] = (uint8_t)(seq[j] - '0');
+    uint64_t i = slot_next[slot] > from ? slot_next[slot] : from;
+    for (; i + L <= s->n; i++) {
+        if (SNAP[i] == want[0] && !memcmp(SNAP + i, want, L)) {
+            slot_found[slot] = (int)(i + 1);
+            return slot_found[slot];
+        }
+    }
+    slot_next[slot] = i;
     return -1;
 }
 static uint64_t mile_next_pow = 100;
@@ -1418,8 +1448,7 @@ int main(int argc, char **argv) {
             draw_hints((float)DT);
             if (settings_on) draw_settings();
         } else {
-            draw_background(sim_t, 0);
-            if (settings_on) { }
+            if (settings_on) { draw_background(sim_t, 0); }
             else if (view_mode == 0) draw_trail(&s, sim_t);
             else if (view_mode == 1) draw_walk(&s, sim_t);
             else if (view_mode == 2) draw_river(&s, sim_t);
@@ -1443,7 +1472,7 @@ int main(int argc, char **argv) {
             double tn = now_s();
             if (next30 == 0) next30 = tn;
             next30 += 1.0 / 30.0;
-            if (next30 < tn) next30 = tn; /* already late: do not add another 1/30 s */
+            if (next30 < tn - 1.0 / 30.0) next30 = tn; /* already late: do not add another 1/30 s */
             double wait = next30 - tn;
             if (wait > 0.0005) {
                 struct timespec ts = { (time_t)wait, (long)((wait - (time_t)wait) * 1e9) };
