@@ -74,8 +74,7 @@ static void draw_background(float t, int warm) {
     size_t bytes = (size_t)W * H * 4;
     if (!cache[k]) {
         cache[k] = malloc(bytes);
-        if (!cache[k]) { fprintf(stderr, "pi-forever: out of memory
-"); exit(1); }
+        if (!cache[k]) { fprintf(stderr, "pi-forever: out of memory\n"); exit(1); }
         uint8_t *saved = C.p;
         C.p = cache[k];
         if (k) cv_background(&C, rgb(0x1b1140, 1), rgb(0x3a1d5c, 1), 900, 380, 620, rgb(0xff7ab8, 0.35f), t);
