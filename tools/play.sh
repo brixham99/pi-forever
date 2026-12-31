@@ -38,7 +38,11 @@ if [ "$(id -u)" = 0 ]; then SUDO=""; else SUDO="sudo -n"; fi
 
 finish() {
     trap - EXIT
-    $SUDO "$CHVT" "$BACK" >/dev/null 2>&1          # always: back to the menu VT
+    # If the app was killed, tty7 can stay in KD_GRAPHICS and chvt then waits forever.
+    if [ -x "$ROOT/tools/fixvt" ]; then $SUDO "$ROOT/tools/fixvt" "$VT" >/dev/null 2>&1 || true
+    elif [ -x "$ROOT/bin/fixvt" ]; then $SUDO "$ROOT/bin/fixvt" "$VT" >/dev/null 2>&1 || true
+    fi
+    $SUDO timeout -k 1 5 "$CHVT" "$BACK" >/dev/null 2>&1 || true   # always: back to the menu VT
     st=1
     [ -f "$STATUS" ] && st=$(cat "$STATUS")
     case "$st" in ''|*[!0-9]*) st=1;; esac

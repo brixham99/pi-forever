@@ -212,7 +212,7 @@ static void bz_recip(bz *x, const bz *b, size_t prec) {
         else bz_sub(&diff, &two, &bx);
         if (!diff.n) { bz_shr_bits(x, x, 1); if (!x->n) bz_set(x, 1); continue; }
         bz_mul(&nx, x, &diff);
-        bz_shr_bits(&nx, &nx, prec); if(it<4) fprintf(stderr," nxbits=%zu diffbits=%zu twobits=%zu cmp=%d\n", bz_bits(&nx), bz_bits(&diff), bz_bits(&two), bz_cmp(&two,&bx));
+        bz_shr_bits(&nx, &nx, prec);
         /* check convergence */
         bz dd = {0};
         if (bz_cmp(&nx, x) >= 0) bz_sub(&dd, &nx, x); else bz_sub(&dd, x, &nx);

@@ -336,15 +336,17 @@ static void draw_walk(const snap *s, float t) {
     if (upto > WALK_MAX - 1) upto = WALK_MAX - 1;
     walk_build(upto);
     int n = walk_n;
+    /* show only the newest stretch so the path stays large and readable */
+    int first = n > 220 ? n - 220 : 0;
     if (n < 2) return;
     float mnx = 1e9, mny = 1e9, mxx = -1e9, mxy = -1e9;
-    for (int i = 0; i < n; i++) { mnx = fminf(mnx, walk_x[i]); mxx = fmaxf(mxx, walk_x[i]); mny = fminf(mny, walk_y[i]); mxy = fmaxf(mxy, walk_y[i]); }
+    for (int i = first; i < n; i++) { mnx = fminf(mnx, walk_x[i]); mxx = fmaxf(mxx, walk_x[i]); mny = fminf(mny, walk_y[i]); mxy = fmaxf(mxy, walk_y[i]); }
     float bw = dash_on ? 820 : 1120, bh = 540;
     float cx = dash_on ? 470 : 640;
-    float sc = fminf(bw / fmaxf(mxx - mnx, 1), bh / fmaxf(mxy - mny, 1)); if (sc > 2.2f) sc = 2.2f;
+    float sc = fminf(bw / fmaxf(mxx - mnx, 1), bh / fmaxf(mxy - mny, 1)); if (sc > 4.5f) sc = 4.5f;
     float ox = cx - (mnx + mxx) / 2 * sc, oy = 400 - (mny + mxy) / 2 * sc;
-    for (int i = 1; i < n; i++) {
-        float age = (float)i / (float)n;
+    for (int i = first + 1; i < n; i++) {
+        float age = (float)(i - first) / (float)(n - first);
         float alpha = 0.45f + 0.55f * age;
         float th = 1.6f + 1.6f * age;
         cv_line(&C, ox + walk_x[i-1] * sc, oy + walk_y[i-1] * sc, ox + walk_x[i] * sc, oy + walk_y[i] * sc, th, age_colour(age, alpha));
@@ -354,8 +356,8 @@ static void draw_walk(const snap *s, float t) {
     cv_glow(&C, hx, hy, 44, dcol(d, 0.5f));
     cv_circle(&C, hx, hy, 24, rgb(0xffffff, 0.95f));
     draw_digit_str(hx, hy + 15, d, 40, 1, 1);
-    cv_text_center(&C, cx, 70, "The pi walk: each digit turns the turtle", 36, rgb(0xffffff, 0.9f));
-    cv_text_center(&C, cx, 104, "older steps are blue and thin, newer ones gold and bright", 22, rgb(0xc9d6ff, 0.8f));
+    cv_text_center(&C, cx, 118, "The pi walk: each digit turns the turtle", 34, rgb(0xffffff, 0.9f));
+    cv_text_center(&C, cx, 150, "the newest 220 steps: older ones blue and thin, newer ones gold and bright", 22, rgb(0xc9d6ff, 0.8f));
     (void)s; (void)t;
 }
 
@@ -657,7 +659,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--shot-frame") && v) { shot_frame = atoi(v); i++; }
         else if (!strcmp(a, "--wav") && v) { wav = v; i++; }
     }
-    signal(SIGINT, on_quit); signal(SIGTERM, on_quit); signal(SIGHUP, on_quit);
+    {
+        struct sigaction sa; memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_quit;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0; /* no SA_RESTART: wake blocking waits so the loop can quit */
+        sigaction(SIGINT, &sa, 0); sigaction(SIGTERM, &sa, 0); sigaction(SIGHUP, &sa, 0);
+    }
     setvbuf(stdout, 0, _IOLBF, 0);
     C.w = W; C.h = H; C.p = malloc((size_t)W * H * 4);
     stars_init();
@@ -738,7 +746,20 @@ int main(int argc, char **argv) {
             if (ppm && frame == shot_frame) { if (save_ppm(&g, shot) == 0) printf("screenshot: %s (frame %ld)\n", shot, frame); if (seconds <= 0) g_quit = 1; }
             if (!ppm && shot_list) { char p[512]; snprintf(p, sizeof p, "%s/frame_%05ld.ppm", shot, frame); save_ppm(&g, p); }
         }
-        if (!headless) mgs_gl_swap(&g);
+        if (!headless) {
+            mgs_gl_swap(&g);
+            /* lock 30 fps: sleep until the next 1/30 s boundary, aligned to the clock */
+            static double next30;
+            double tn = now_s();
+            if (next30 == 0) next30 = tn;
+            next30 += 1.0 / 30.0;
+            if (next30 < tn) next30 = tn; /* already late: do not add another 1/30 s */
+            double wait = next30 - tn;
+            if (wait > 0.0005) {
+                struct timespec ts = { (time_t)wait, (long)((wait - (time_t)wait) * 1e9) };
+                nanosleep(&ts, 0);
+            }
+        }
         mgs_gl_tick();
         for (GLenum e; (e = glGetError()) != GL_NO_ERROR;) { if (glerr < 5) fprintf(stderr, "pi-forever: GL error 0x%x\n", e); glerr++; }
         frame++; sframes++;
@@ -767,8 +788,18 @@ int main(int argc, char **argv) {
     double wall = now_s() - start;
     printf("pi-forever: %ld frames in %.1f s (%.1f fps), %ld GL errors, %llu digits\n", frame, wall, frame / wall, glerr, (unsigned long long)G.n);
     mgs_audio_close();
-    gen_stop(&G);
     if (!headless) mgs_input_close(&in);
-    mgs_gl_close(&g);
+    mgs_gl_close(&g);   /* restore DRM and KD_TEXT before waiting on the generator */
+    atomic_store(&G.stop, 1);
+    /* a Chudnovsky round cannot be interrupted; do not hang the VT waiting for it */
+    {
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+        if (pthread_timedjoin_np(G.th, 0, &ts)) {
+            printf("pi-forever: generator still finishing a round; exiting anyway\n");
+            fflush(stdout);
+            _exit(0);
+        }
+    }
+    free(G.dig);
     return 0;
 }
