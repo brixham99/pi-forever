@@ -25,9 +25,10 @@ static void sa_rect(sand_art a,float u,float v,float w,float h,col c) {
     cv_rect(&C,a.x+u*a.h,a.g-(v+h)*a.h,w*a.h,h*a.h,c);
 }
 
-static const float SAND_HALF_WIDTH[16] = {
+static const float SAND_HALF_WIDTH[19] = {
     .64f,.48f,.68f,.29f,.25f,.62f,.48f,.30f,.32f,
-    .30f,.34f,.23f,.48f,.50f,.48f,.46f
+    .30f,.34f,.23f,.48f,.48f,.46f,
+    .55f,.50f,.55f,.50f
 };
 
 static void sand_art_draw(int i,sand_art a) {
@@ -194,26 +195,7 @@ static void sand_art_draw(int i,sand_art a) {
         sa_line(a,.17f,.04f,-.20f,.64f,.025f,dark);
         sa_line(a,-.20f,.55f,.17f,.84f,.025f,dark);
         for(int r=0;r<5;r++){sa_rect(a,-.41f,.08f+r*.09f,.10f,.025f,light);sa_rect(a,.29f,.08f+r*.11f,.10f,.025f,light);}
-    } else if(i==13) { /* Sydney Opera House: curved sails */
-        const float sails[4][4]={{-.47f,-.22f,-.40f,.53f},{-.25f,.08f,-.15f,.88f},{.04f,.31f,.27f,.72f},{.27f,.48f,.46f,.43f}};
-        for(int j=0;j<4;j++){
-            float xy[40];int n=0;
-            float l=sails[j][0],r=sails[j][1],tip=sails[j][2],top=sails[j][3];
-            for(int k=0;k<=9;k++){
-                float t=k/9.0f;
-                xy[2*n]=(1-t)*(1-t)*l+2*(1-t)*t*(l+(tip-l)*.15f)+t*t*tip;
-                xy[2*n+1]=(1-t)*(1-t)*.12f+2*(1-t)*t*(top-.05f)+t*t*top;n++;
-            }
-            for(int k=1;k<=9;k++){
-                float t=k/9.0f;
-                xy[2*n]=(1-t)*(1-t)*tip+2*(1-t)*t*r+t*t*r;
-                xy[2*n+1]=(1-t)*(1-t)*top+2*(1-t)*t*(top*.65f)+t*t*.12f;n++;
-            }
-            sa_poly(a,xy,n,j%2?rgb(0xc9c0b0,1):rgb(0xe5d9bd,1));
-            /* Keep polygon within the helper's 32-point capacity. */
-        }
-        sa_rect(a,-.50f,0,1.0f,.12f,rgb(0xc59d87,1));
-    } else if(i==14) { /* Wellington cable car on a hill */
+    } else if(i==13) { /* Wellington cable car on a hill */
         col hill=rgb(0x789f96,1);
         SAP(a,hill,-.48f,0,.48f,0,.48f,.48f,-.48f,.03f);
         SAP(a,rgb(0xd89b91,1),-.28f,.19f,.25f,.68f,.25f,.96f,.18f,1.0f,-.28f,.57f);
@@ -223,11 +205,43 @@ static void sand_art_draw(int i,sand_art a) {
         }
         sa_ell(a,-.20f,.15f,.06f,.06f,dark);
         sa_ell(a,.18f,.51f,.06f,.06f,dark);
-    } else { /* Moon */
+    } else if(i==14) { /* Moon */
         sa_ell(a,0,.50f,.46f,.50f,rgb(0xe4dfc3,1));
         sa_ell(a,-.15f,.66f,.12f,.11f,rgb(0xc1bead,1));
         sa_ell(a,.17f,.48f,.15f,.15f,rgb(0xc1bead,1));
         sa_ell(a,-.12f,.26f,.09f,.08f,rgb(0xc1bead,1));
+    } else if(i==15) { /* Sun */
+        col ray=rgb(0xffd24a,1);
+        for(int k=0;k<12;k++){
+            float ang=k*3.14159265f/6.0f;
+            float c=cosf(ang), sn=sinf(ang);
+            sa_line(a,c*.40f,.50f+sn*.40f,c*.54f,.50f+sn*.54f,.045f,ray);
+        }
+        sa_ell(a,0,.50f,.36f,.36f,rgb(0xffe27a,1));
+        sa_ell(a,-.08f,.58f,.10f,.08f,rgb(0xfff3b0,1));
+    } else if(i==16) { /* Jupiter: banded disk */
+        sa_ell(a,0,.50f,.46f,.46f,rgb(0xe2c39a,1));
+        sa_rect(a,-.40f,.62f,.80f,.08f,rgb(0xc48a62,1));
+        sa_rect(a,-.42f,.46f,.84f,.07f,rgb(0xb56b4a,1));
+        sa_rect(a,-.38f,.32f,.76f,.07f,rgb(0xd7a878,1));
+        sa_ell(a,.16f,.40f,.08f,.05f,rgb(0xc45b45,1));
+    } else if(i==17) { /* Voyager 2: small probe with a dish */
+        sa_line(a,0,.08f,0,.42f,.035f,rgb(0xc9d6ff,1));
+        sa_rect(a,-.16f,.28f,.32f,.22f,rgb(0xd9dee8,1));
+        sa_ell(a,0,.72f,.34f,.16f,rgb(0xe8eef8,1));
+        sa_ell(a,0,.70f,.22f,.09f,rgb(0x8ea0c8,1));
+        sa_line(a,0,.62f,0,.78f,.025f,rgb(0xf4f7ff,1));
+        sa_line(a,-.16f,.38f,-.42f,.22f,.025f,rgb(0xc9d6ff,1));
+        sa_line(a,.16f,.38f,.42f,.22f,.025f,rgb(0xc9d6ff,1));
+    } else { /* Proxima Centauri: red dwarf */
+        col ray=rgb(0xff6b4a,1);
+        for(int k=0;k<8;k++){
+            float ang=k*3.14159265f/4.0f + .2f;
+            float c=cosf(ang), sn=sinf(ang);
+            sa_line(a,c*.32f,.50f+sn*.32f,c*.48f,.50f+sn*.48f,.04f,ray);
+        }
+        sa_ell(a,0,.50f,.30f,.30f,rgb(0xff5a3c,1));
+        sa_ell(a,-.06f,.58f,.09f,.07f,rgb(0xffb199,1));
     }
 }
 
@@ -249,6 +263,9 @@ static void sand_eiffel(sand_art a) {
 
 static void draw_sand_silhouette_style(int i,float x,float ground,float h,int outline) {
     if(!isfinite(x)||!isfinite(ground)||!isfinite(h)||h<1) return;
+    if(i < 0 || i >= 19) return;
+    /* Skip icons whose centre is well outside the panel before converting to int. */
+    if(x < -2000.0f || x > (float)W + 2000.0f) return;
     sand_art a={x,ground,h};
     static uint8_t *scratch;
     if(!scratch) {

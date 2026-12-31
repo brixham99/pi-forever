@@ -881,7 +881,7 @@ static void draw_settings(void) {
 
 static void mile_set(const char *fmt, ...);
 /* ---------------------------------------------------------------- sand line */
-typedef struct { const char *name; double metres; int height; const char *phrase; } sand_mark;
+typedef struct { const char *name; double metres; int height; const char *phrase; const char *dist; } sand_mark;
 static const sand_mark SAND[] = {
     { "a hamster", 0.08, 1, "as tall as a hamster!" },
     { "a cat", 0.25, 1, "as tall as a cat!" },
@@ -895,12 +895,15 @@ static const sand_mark SAND[] = {
     { "Tring", 48557.8, 0, "as far as Tring!" },
     { "Paris", 343556.5, 0, "as far as Paris!" },
     { "Dubai", 5473437.3, 0, "as far as Dubai!" },
-    { "Hong Kong", 9623009.4, 0, "as far as Hong Kong!" },
-    { "Sydney", 16993956.9, 0, "as far as Sydney!" },
-    { "Wellington", 18814034.4, 0, "as far as Wellington!" },
-    { "the Moon", 384400000.0, 0, "as far as the Moon!" },
+    { "Hong Kong", 9623009.4, 0, "as far as Hong Kong!", 0 },
+    { "Wellington", 18814034.4, 0, "as far as Wellington!", 0 },
+    { "the Moon", 384400000.0, 0, "as far as the Moon!", 0 },
+    { "the Sun", 149600000000.0, 0, "as far as the Sun, about 149.6 million km away!", "about 149.6 million km" },
+    { "Jupiter", 778000000000.0, 0, "as far as Jupiter, about 778 million km away!", "about 778 million km" },
+    { "Voyager 2", 21784907388345.0, 0, "as far as Voyager 2, about 145.6 AU from Earth on 31 December 2026!", "about 145.6 AU, 31 Dec 2026" },
+    { "Proxima Centauri", 40113497203742592.0, 0, "as far as Proxima Centauri, about 4.24 light-years away!", "about 4.24 light-years" },
 };
-static int sand_n = 16;
+static int sand_n = 19;
 static int sand_seen = -1;
 static uint64_t sand_dbl_exp(double sh) { return sh >= 1.0 ? (uint64_t)floor(sh) - 1 : 0; }
 static double sand_metres_for(double sh) {
@@ -942,11 +945,37 @@ static void sand_length_text(char *buf, size_t n, double metres) {
     else snprintf(buf, n, "beyond the Milky Way!");
 }
 static void sand_eta_text(char *buf, size_t n, double seconds) {
+    if (!isfinite(seconds) || seconds < 0) { snprintf(buf, n, "a very long time"); return; }
     if (seconds < 90) snprintf(buf, n, "about %.0f seconds", seconds);
     else if (seconds < 5400) snprintf(buf, n, "about %.0f minutes", seconds / 60.0);
     else if (seconds < 172800) snprintf(buf, n, "about %.0f hours", seconds / 3600.0);
     else if (seconds < 86400.0 * 60) snprintf(buf, n, "about %.0f days", seconds / 86400.0);
-    else snprintf(buf, n, "about %.0f years", seconds / (86400.0 * 365.25));
+    else {
+        double years = seconds / (86400.0 * 365.25);
+        if (years < 1000) snprintf(buf, n, "about %.0f years", years);
+        else if (years < 1e6) snprintf(buf, n, "about %.0f thousand years", years / 1e3);
+        else if (years < 1e9) snprintf(buf, n, "about %.1f million years", years / 1e6);
+        else if (years < 1e12) snprintf(buf, n, "about %.1f billion years", years / 1e9);
+        else {
+            double lg = log10(years);
+            int e10 = (int)floor(lg);
+            snprintf(buf, n, "about %.1f x 10^%d years", pow(10.0, lg - e10), e10);
+        }
+    }
+}
+static void sand_count_text(char *buf, size_t n, double count) {
+    if (!isfinite(count) || count < 0) { snprintf(buf, n, "a huge number"); return; }
+    if (count < 1e15) {
+        fmt_commas(buf, (uint64_t)ceil(count - 1e-6));
+        return;
+    }
+    double lg = log10(count);
+    int e10 = (int)floor(lg);
+    snprintf(buf, n, "%.2f x 10^%d", pow(10.0, lg - e10), e10);
+}
+static void sand_need_text(char *buf, size_t n, int i) {
+    if (SAND[i].dist) snprintf(buf, n, "%s", SAND[i].dist);
+    else sand_length_text(buf, n, SAND[i].metres);
 }
 static void check_sand(void) {
     double metres = sand_metres_for(shown);
@@ -975,7 +1004,7 @@ static void draw_sand(const snap *s, float t) {
     sand_length_text(len, sizeof len, metres);
     if (subject == 4) {
         char gtxt[96]; sand_dbl_grains_text(gtxt, sizeof gtxt, dbl_exp);
-        if (done) snprintf(line, sizeof line, "%s  -  %s", gtxt, dbl_exp >= 101 ? "wider than the observable universe!" : dbl_exp >= 65 ? "past a light-year!" : dbl_exp >= 49 ? "past the Sun!" : "past the Moon!");
+        if (done) snprintf(line, sizeof line, "%s  -  %s", gtxt, dbl_exp >= 101 ? "wider than the observable universe!" : "past Proxima Centauri!");
         else if (passed >= 0) snprintf(line, sizeof line, "%s (%s)  -  %s", gtxt, len, SAND[passed].phrase);
         else snprintf(line, sizeof line, "%s (%s)  -  shorter than a hamster", gtxt, len);
     } else {
@@ -1018,8 +1047,9 @@ static void draw_sand(const snap *s, float t) {
         int ids[2], count = 0;
         if (passed >= 0) ids[count++] = passed;
         if (!done) ids[count++] = next;
-        const char *names[16]={"hamster","cat","dog","person","lamp post","bus","flats","office tower","skyscraper",
-                               "Tring","Paris","Dubai","Hong Kong","Sydney","Wellington","Moon"};
+        const char *names[19]={"hamster","cat","dog","person","lamp post","bus","flats","office tower","skyscraper",
+                               "Tring","Paris","Dubai","Hong Kong","Wellington","Moon",
+                               "Sun","Jupiter","Voyager 2","Proxima"};
         double total=0;
         for(int j=0;j<count;j++)total+=fmax(2*SAND_HALF_WIDTH[ids[j]]*SAND[ids[j]].metres*scale,text_width(names[ids[j]],20));
         double available=right-left-12*(count+1);
@@ -1064,6 +1094,64 @@ static void draw_sand(const snap *s, float t) {
             snprintf(label,sizeof label,"Faint outline: next stop, %s",nh);
             cv_text_center(&C,332,269,label,18,rgb(0xc9d6ff,.75f));
         }
+    } else if (passed >= 14) {
+        /* Space journey: log scale from the Moon to Proxima Centauri, so the huge jump stays readable. */
+        float x0=100, x1=550;
+        float road=440;
+        double lo = log(SAND[14].metres);
+        double hi = log(SAND[sand_n - 1].metres);
+        cv_text_center(&C,332,278,"A journey beyond the Moon",24,rgb(0xc9d6ff,.95f));
+        for(int j=0;j<5;j++){
+            float yy=310+j*43;
+            cv_line(&C,65,yy,600,yy,1,rgb(0xc9d6ff,.07f));
+        }
+        cv_rrect(&C,x0,road-7,x1-x0,14,7,rgb(0xc9d6ff,.15f));
+        double sand_m = vis_metres;
+        if (sand_m < SAND[14].metres) sand_m = SAND[14].metres;
+        if (sand_m > SAND[sand_n - 1].metres) sand_m = SAND[sand_n - 1].metres;
+        double su = (log(sand_m) - lo) / (hi - lo);
+        if (su < 0) su = 0;
+        if (su > 1) su = 1;
+        float sandx=x0+(float)(su*(x1-x0));
+        if(sandx>x0)cv_rect(&C,x0,road-7,sandx-x0,14,rgb(0xe2c27a,1));
+        cv_circle(&C,sandx,road,10,rgb(0xffe6a8,1));
+        cv_circle(&C,x0,road,7,rgb(0x83b7bd,1));
+        cv_text_center(&C,x0,road+35,"Moon",20,rgb(0xc9d6ff,1));
+
+        for(int id=14; id<sand_n; id++){
+            double u = (log(SAND[id].metres) - lo) / (hi - lo);
+            if (u < 0) u = 0;
+            if (u > 1) u = 1;
+            float x=x0+(float)(u*(x1-x0));
+            int future = !done && id > passed;
+            int reached = id <= passed;
+            float ih=52;
+            /* Stagger neighbouring space icons so the Sun and Jupiter stay distinct. */
+            float icon_base=road-16 - ((id & 1) ? 58.0f : 0.0f);
+            if(x >= 40 && x <= 615) {
+                draw_sand_silhouette_style(id,x,icon_base,ih,future && id==next);
+                cv_circle(&C,x,road,5,reached?rgb(0x83b7bd,1):rgb(0xb8c8f0,.75f));
+            }
+        }
+        int ids[2],count=0;
+        if(passed>=14)ids[count++]=passed;
+        if(!done)ids[count++]=next;
+        if(done && count==0)ids[count++]=sand_n-1;
+        for(int j=0;j<count;j++){
+            int id=ids[j];
+            double u = (log(SAND[id].metres) - lo) / (hi - lo);
+            if (u < 0) u = 0;
+            if (u > 1) u = 1;
+            float x=x0+(float)(u*(x1-x0));
+            int future=!done && id==next;
+            float label_y= j==0 && count==2 ? 510 : 552;
+            if(x >= 40 && x <= 615) cv_line(&C,x,road+10,x,label_y-25,1,rgb(0xc9d6ff,.22f));
+            char label[120];
+            snprintf(label,sizeof label,"%s%s",future?"Next: ":"Reached: ",SAND[id].name);
+            float half=text_width(label,20)/2;
+            cv_text_center(&C,clampf(x,55+half,610-half),label_y,label,20,rgb(0xffffff,future?.7f:.95f));
+        }
+        cv_text_center(&C,332,583,"Space distances use a log scale; landmark icons are symbols",16,rgb(0xc9d6ff,.6f));
     } else {
         /* Distance stage: horizontal map with the same linear scale throughout. */
         float x0=100, x1=550;
@@ -1088,7 +1176,7 @@ static void draw_sand(const snap *s, float t) {
         int ids[2],count=0;
         if(passed>=0 && !SAND[passed].height)ids[count++]=passed;
         if(!done)ids[count++]=next;
-        if(done && count==0)ids[count++]=15;
+        if(done && count==0)ids[count++]=sand_n-1;
         for(int j=0;j<count;j++){
             int id=ids[j];
             float x=x0+(float)(SAND[id].metres*scale);
@@ -1114,9 +1202,9 @@ static void draw_sand(const snap *s, float t) {
     cv_rrect(&C, px - 30, 245, 590, 310, 24, rgb(0x05061a, 0.48f));
     cv_text(&C, px, 285, done ? "You reached" : "Next stop", 24, rgb(0xaebcff, 1));
     cv_text(&C, px, 330, SAND[next].name, 38, rgb(0xffffff, 1));
-    char need[48]; sand_length_text(need, sizeof need, SAND[next].metres);
+    char need[80]; sand_need_text(need, sizeof need, next);
     uint64_t need_exp = (uint64_t)ceil(log2(SAND[next].metres / 0.0005) - 1e-9);
-    fmt_commas(num, (uint64_t)ceil(SAND[next].metres / 0.0005 - 1e-6));
+    sand_count_text(num, sizeof num, SAND[next].metres / 0.0005);
     if (subject == 4) snprintf(line, sizeof line, "%s  (at 2^%llu, %llu doublings)", need, (unsigned long long)need_exp, (unsigned long long)need_exp);
     else snprintf(line, sizeof line, subject == 3 ? "%s  (%s primes)" : "%s  (%s digits)", need, num);
     cv_text(&C, px, 367, line, 23, rgb(0xc9d6ff, 0.9f));
@@ -1128,7 +1216,7 @@ static void draw_sand(const snap *s, float t) {
     if (s->paused) rate = s->slow_stop ? 0 : fmin(rate, s->dps);
     double need_steps = subject == 4 ? fmax(0.0, (double)need_exp - (double)dbl_exp) : fmax(0, SAND[next].metres / 0.0005 - digits);
     char eta[64];
-    if (done) snprintf(line, sizeof line, subject == 4 ? "Reached the Moon at 2^40! (%s)" : "All the way to the Moon!", len);
+    if (done) snprintf(line, sizeof line, subject == 4 ? "Reached Proxima Centauri at 2^67!" : "All the way to Proxima Centauri!");
     else if (rate <= 0) snprintf(line, sizeof line, "%s: no time estimate right now", SAND[next].name);
     else {
         sand_eta_text(eta, sizeof eta, need_steps / rate);
@@ -1140,14 +1228,14 @@ static void draw_sand(const snap *s, float t) {
     cv_text(&C, px, 452, line, es, rgb(0xfff1a8, 0.95f));
     snprintf(line, sizeof line, "if %s speed stayed the same", ERAS[era].name);
     cv_text(&C, px, 486, line, 20, rgb(0xc9d6ff, 0.85f));
-    if (subject == 4) cv_text(&C, px, 526, "Each doubling doubles the grains - Moon at step 40!", 20, rgb(0xc9d6ff, 0.85f));
+    if (subject == 4) cv_text(&C, px, 526, "Each doubling doubles the grains - Moon at 2^40, Sun at 2^49!", 20, rgb(0xc9d6ff, 0.85f));
     else if (!SAND[next].height) cv_text(&C, px, 526, "A far next stop: too big for this Pi's memory", 20, rgb(0xffd0a0, 0.9f));
     else cv_text(&C, px, 526, subject == 3 ? "The search keeps going, and only recent primes are kept" : "Bigger rounds get slower as the digits grow", 20, rgb(0xc9d6ff, 0.75f));
 
     if (s->paused) {
         cv_text_center(&C, W / 2, 632, subject == 2 ? "Memory limit reached. Every digit so far is safe, and we have stopped finding more." : "Memory limit reached. Every digit is safe; pi now continues more slowly.", 22, rgb(0xffd93d, 0.95f));
     } else {
-        cv_text_center(&C, W / 2, 632, subject == 4 ? "Doubling races through every milestone: 2^12 grains pass a person, 2^30 pass Paris, 2^40 reach the Moon!" : subject == 3 ? "Each prime is one grain. The line grows as more primes are found." : "This Pi can hold all the height milestones. Tring alone needs 97 million digits.", 21, rgb(0xc9d6ff, 0.8f));
+        cv_text_center(&C, W / 2, 632, subject == 4 ? "Doubling races on: 2^40 reach the Moon, 2^49 the Sun, 2^51 Jupiter, 2^56 Voyager 2, 2^67 Proxima Centauri!" : subject == 3 ? "Each prime is one grain. The line grows as more primes are found." : "This Pi can hold all the height milestones. Tring alone needs 97 million digits.", 21, rgb(0xc9d6ff, 0.8f));
         cv_text_center(&C, W / 2, 660, subject == 4 ? "Every single doubling doubles the entire line of sand." : subject == 3 ? "Only recent primes are kept, so the search can carry on." : "Those digits take 97 MB to store, and working them out needs much more memory.", 20, rgb(0xc9d6ff, 0.7f));
     }
 }

@@ -334,12 +334,12 @@ static void draw_doubling_growth(float t) {
     dbl_fit(cx, 537, line, 27, width - 40, rgb(0xffffff, 0.95f), 1);
 
     int passed = -1, next = 0;
-    double actual = exp > 60 ? 1e30 : m;
+    double actual = 0.0001 * pow(2.0, (double)exp);
     for (int i = 0; i < sand_n; i++) if (actual >= SAND[i].metres) passed = i;
     next = passed + 1;
     if (passed >= 0) snprintf(line, sizeof line, "The paper would reach: %s!", SAND[passed].name);
     else snprintf(line, sizeof line, "Imagine folding a sheet: each fold doubles its thickness");
-    if (exp >= 42 && next >= sand_n) snprintf(line, sizeof line, exp == 42 ? "42 folds reaches the Moon!" : "That is much farther than the Moon!");
+    if (next >= sand_n && passed >= 0) snprintf(line, sizeof line, "The paper would reach: %s!", SAND[passed].name);
     dbl_fit(cx, 578, line, 25, width - 40, rgb(0xfff1a8, 1), 1);
     if (next < sand_n) {
         int folds = (int)ceil(log2(SAND[next].metres / 0.0001));
