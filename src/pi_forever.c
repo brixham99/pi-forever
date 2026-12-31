@@ -1215,7 +1215,7 @@ int main(int argc, char **argv) {
     C.w = W; C.h = H; C.p = malloc((size_t)W * H * 4);
     text_defer = 1;
     stars_init();
-    mgs_gl_set_default_res(W, H);
+    mgs_gl_set_default_res(0, 0); /* native display resolution */
     mgs_gl g;
     if (mgs_gl_open(&g, headless, 0)) return 1; /* native display resolution, no plane upscale */
     gl_setup();
