@@ -238,6 +238,23 @@ static int view_mode = 0;   /* 0 digit trail spiral, 1 pi walk, 2 digit river */
 /* displayed digit index (fractional) so digits glide even when they arrive in bursts */
 static double shown = 0;
 
+/* Time machine: reveal rate follows a computer era. Top steps are the Pi itself. */
+typedef struct { const char *name, *year, *fact; double rate; int helpers; int approx; } era_t;
+static const era_t ERAS[] = {
+    { "ENIAC", "1949", "Filled a room and used thousands of valves.", 2037.0 / (70.0 * 3600.0), 1, 0 },
+    { "IBM 704", "1958", "A mainframe of tall cabinets and tape drives.", 10000.0 / (1.7 * 3600.0), 1, 0 },
+    { "IBM 7090", "1961", "Worked out 100,265 digits of pi in 8.7 hours.", 100265.0 / (8.7 * 3600.0), 1, 0 },
+    { "CDC 7600", "1973", "One of the fastest computers of its day.", 1001250.0 / (23.3 * 3600.0), 1, 0 },
+    { "BBC Micro", "1980s", "A home micro many children learned on.", 20.0, 1, 1 },
+    { "1990s PC", "1990s", "A beige desktop under the family TV.", 400.0, 1, 1 },
+    { "2000s PC", "2000s", "Faster chips, and pi into the billions.", 4000.0, 1, 1 },
+    { "Raspberry Pi 5", "today", "1 helper, full speed.", 9400.0, 1, 1 },
+    { "Raspberry Pi 5", "today", "2 helpers, full speed.", 15500.0, 2, 1 },
+};
+static int era = 0;
+static int era_count = 9;
+static double era_rate(void) { return ERAS[era].rate; }
+
 
 /* ---------------------------------------------------------------- menu and golden ratio */
 static void draw_menu(float t) {
@@ -429,41 +446,98 @@ static void trail_curve(float L, float hx, float hy, float spread, float *x, flo
     (void)th;
 }
 static float trail_size(float fi) { return 124.0f / (1.0f + fi * 0.085f); }
+#define SP_N 2400
+#define SP_U 16.0f
+static float sp_arc[SP_N + 1];
+static float sp_ux[SP_N + 1], sp_uy[SP_N + 1];
+static int sp_ready;
+static void spiral_base(float u, float *x, float *y) {
+    /* Archimedean-like spiral in screen space. u grows as digits age. */
+    float theta = 0.42f + u * 0.92f;
+    float radius = 62.0f * u + 2.4f * u * u;
+    *x = cosf(theta) * radius;
+    *y = sinf(theta) * radius * 0.64f;
+}
+static void spiral_prepare(void) {
+    if (sp_ready) return;
+    spiral_base(0, &sp_ux[0], &sp_uy[0]);
+    sp_arc[0] = 0;
+    for (int i = 1; i <= SP_N; i++) {
+        float u = SP_U * (float)i / (float)SP_N;
+        spiral_base(u, &sp_ux[i], &sp_uy[i]);
+        sp_arc[i] = sp_arc[i - 1] + hypotf(sp_ux[i] - sp_ux[i - 1], sp_uy[i] - sp_uy[i - 1]);
+    }
+    sp_ready = 1;
+}
+static float spiral_u_at(float dist) {
+    if (dist <= 0) return 0;
+    if (dist >= sp_arc[SP_N]) return SP_U;
+    int lo = 0, hi = SP_N;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (sp_arc[mid] < dist) lo = mid + 1; else hi = mid;
+    }
+    int i = lo < 1 ? 1 : lo;
+    float a0 = sp_arc[i - 1], a1 = sp_arc[i];
+    float f = a1 > a0 ? (dist - a0) / (a1 - a0) : 0;
+    float u0 = SP_U * (float)(i - 1) / (float)SP_N;
+    float u1 = SP_U * (float)i / (float)SP_N;
+    return u0 + (u1 - u0) * f;
+}
+static void spiral_point(float age, float cx, float cy, float spread, float *x, float *y, float *persp) {
+    /* One continuous spiral. Consecutive digits sit at even arc-length spacing.
+       age 0 is the front centre; older digits travel outward and back, smaller and dimmer. */
+    spiral_prepare();
+    if (age < 0) age = 0;
+    float dist = age <= 0 ? 0 : 230.0f + (age - 1.0f) * 136.0f;
+    if (age > 0 && age < 1) dist = age * 230.0f;
+    float u = spiral_u_at(dist);
+    float bx, by;
+    spiral_base(u, &bx, &by);
+    *x = cx + bx * spread;
+    *y = cy + by * spread;
+    float depth = age * 0.62f;
+    *persp = 4.3f / (4.3f + depth);
+}
 static void draw_trail(const snap *s, float t) {
-    /* 3D perspective spiral: newest digit big at the front, older digits swirl outward and recede. */
     draw_background(t, 0);
     double head = shown;
     long newest = (long)floor(head) - 1;
     float frac = (float)(head - floor(head));
-    float cx = dash_on ? 470 : 640, cy = 390;
-    enum { NT = 36 };
+    float cx = dash_on ? 430 : 640, cy = 360;
+    float spread = dash_on ? 0.86f : 1.05f;
+    enum { NT = 10 };
+    /* faint guide line along the spiral */
+    float px = 0, py = 0;
+    for (int k = 0; k <= 240; k++) {
+        float age = (float)k / 240.0f * (float)NT;
+        float x, y, p;
+        spiral_point(age, cx, cy, spread, &x, &y, &p);
+        if (k) cv_line(&C, px, py, x, y, 2.2f, rgb(0xdde6ff, 0.18f * p));
+        px = x; py = y;
+    }
     for (int i = NT; i >= 0; i--) {
         long idx = newest - i;
         if (idx < 0) continue;
-        float fi = (float)i - frac;
-        if (fi < -0.2f) fi = -0.2f;
-        float depth = fi * 0.38f;
-        float persp = 3.2f / (3.2f + depth);
-        float ang = 0.55f + fi * 0.62f;
-        float radius = 150.0f + fi * 42.0f;
-        float x = cx + cosf(ang) * radius * persp * (dash_on ? 0.85f : 1.0f);
-        float y = cy + sinf(ang) * radius * persp * 0.62f;
-        float size = (i == 0 ? 210.0f : 120.0f) * persp;
-        if (i == 0) size = 220.0f * persp * (1.0f + 0.10f * (1 - frac) * (1 - frac));
-        float fog = clampf(1.0f - fi / (float)NT, 0.08f, 1.0f);
+        float age = (float)i - frac;
+        if (age < 0) age = 0;
+        if (age > (float)NT) continue;
+        float x, y, p;
+        spiral_point(age, cx, cy, spread, &x, &y, &p);
+        float size = 168.0f * p;
+        if (i == 0) size *= 1.0f + 0.06f * (1 - frac) * (1 - frac);
+        float fog = clampf(0.22f + 0.78f * p, 0.16f, 1.0f);
         int d = SNAP[idx];
-        if (i == 0) cv_glow(&C, x, y, size * 0.85f, dcol(d, 0.38f));
+        if (i == 0) cv_glow(&C, x, y, size * 0.85f, dcol(d, 0.32f));
         draw_digit_str(x, y + size * 0.36f, d, size, fog, 1);
     }
     if (newest >= 0) {
         char buf[64], num[32]; fmt_commas(num, (uint64_t)newest + 1);
         snprintf(buf, sizeof buf, "digit %s", num);
-        cv_text_center(&C, cx, 660, buf, 32, rgb(0xffffff, 0.9f));
-    } else {
-        cv_text_center(&C, cx, 360, "3.", 180, rgb(0xfff1a8, 0.95f));
+        cv_text_center(&C, cx, 668, buf, 30, rgb(0xffffff, 0.9f));
     }
-    cv_text(&C, 36, 650, subject == 2 ? "Golden ratio" : "Pi Forever", 36, rgb(0xffffff, 0.8f));
-    (void)s;
+    cv_text(&C, 36, 650, "Pi Forever", 36, rgb(0xffffff, 0.8f));
+    (void)s; (void)t;
 }
 
 /* pi walk: turtle walks, turning by digit*36 degrees, coloured by digit */
@@ -559,7 +633,9 @@ static void draw_dashboard(const snap *s, float t, int power) {
       cv_text_right(&C, x + w - 22, yy + 60, sb, 18, rgb(0xaebcff, 0.85f)); }
     yy += 78;
     cv_text(&C, x + 22, yy, "Digits per second", 22, rgb(0xaebcff, 1));
-    snprintf(buf, sizeof buf, s->dps >= 100 ? "%.0f" : "%.1f", s->dps); cv_text_right(&C, x + w - 22, yy + 34, buf, 38, rgb(0x6bdc6b, 1));
+    { double rate = era_rate(); if (s->dps > 0 && s->dps < rate) rate = s->dps;
+      snprintf(buf, sizeof buf, rate >= 100 ? "%.0f" : rate >= 1 ? "%.1f" : "%.3f", rate); }
+    cv_text_right(&C, x + w - 22, yy + 34, buf, 38, rgb(0x6bdc6b, 1));
     yy += 70;
     cv_text(&C, x + 22, yy, "Time running", 22, rgb(0xaebcff, 1));
     fmt_time(buf, s->elapsed); cv_text_right(&C, x + w - 22, yy + 32, buf, 34, rgb(0xffffff, 1));
@@ -594,7 +670,7 @@ static void draw_dashboard(const snap *s, float t, int power) {
     cv_text(&C, x + 22, yy, "Helpers", 22, rgb(0xaebcff, 1));
     for (int i = 0; i < 2; i++) {
         float px = x + 150 + i * 52;
-        cv_rrect(&C, px, yy - 20, 42, 24, 6, i < power ? rgb(0xffd93d, 0.95f) : rgb(0xffffff, 0.15f));
+        cv_rrect(&C, px, yy - 20, 42, 24, 6, i < ERAS[era].helpers ? rgb(0xffd93d, 0.95f) : rgb(0xffffff, 0.15f));
     }
     yy += 34;
     cv_text(&C, x + 22, yy, "Core activity", 18, rgb(0xaebcff, 0.9f));
@@ -668,26 +744,219 @@ static int power = 1;          /* 1..4 */
 static int mem_cap_idx = 0;    /* 0 = no cap */
 static const size_t MEM_CAPS[4] = { 0, 64u << 20, 256u << 20, 1024u << 20 };
 static int settings_row = 0;
+static void draw_era_icon(int e, float cx, float cy, float sc) {
+    col ink = rgb(0xdde6ff, 0.95f), dim = rgb(0x8ea0d8, 0.9f), glow = rgb(0xffd93d, 0.9f);
+    if (e == 0) { /* room-sized valve machine */
+        cv_rrect(&C, cx - 90*sc, cy - 40*sc, 180*sc, 80*sc, 6, dim);
+        for (int i = 0; i < 6; i++) cv_rrect(&C, cx - 78*sc + i*26*sc, cy - 28*sc, 16*sc, 56*sc, 3, ink);
+        for (int i = 0; i < 6; i++) cv_circle(&C, cx - 70*sc + i*26*sc, cy - 16*sc, 4*sc, glow);
+    } else if (e <= 3) { /* mainframe cabinets */
+        int n = e == 1 ? 3 : e == 2 ? 4 : 5;
+        for (int i = 0; i < n; i++) {
+            float x = cx - n*16*sc + i*32*sc;
+            cv_rrect(&C, x, cy - 46*sc, 26*sc, 92*sc, 4, ink);
+            cv_rrect(&C, x + 5*sc, cy - 34*sc, 16*sc, 10*sc, 2, glow);
+            cv_circle(&C, x + 13*sc, cy + 10*sc, 5*sc, dim);
+        }
+    } else if (e == 4) { /* home micro */
+        cv_rrect(&C, cx - 70*sc, cy - 8*sc, 140*sc, 36*sc, 6, ink);
+        cv_rrect(&C, cx - 48*sc, cy - 52*sc, 96*sc, 42*sc, 6, dim);
+        cv_rrect(&C, cx - 40*sc, cy - 46*sc, 80*sc, 30*sc, 3, rgb(0x102040, 1));
+    } else if (e <= 6) { /* beige PC */
+        cv_rrect(&C, cx - 78*sc, cy - 50*sc, 100*sc, 78*sc, 6, ink);
+        cv_rrect(&C, cx - 68*sc, cy - 42*sc, 80*sc, 52*sc, 3, rgb(0x16325a, 1));
+        cv_rrect(&C, cx + 32*sc, cy - 30*sc, 42*sc, 70*sc, 4, dim);
+        cv_circle(&C, cx + 53*sc, cy - 8*sc, 5*sc, glow);
+    } else { /* Raspberry Pi board */
+        cv_rrect(&C, cx - 70*sc, cy - 42*sc, 140*sc, 84*sc, 8, rgb(0x1f8a4c, 1));
+        cv_rrect(&C, cx - 18*sc, cy - 16*sc, 36*sc, 32*sc, 3, rgb(0x202020, 1));
+        for (int i = 0; i < 8; i++) cv_circle(&C, cx - 56*sc + i*16*sc, cy - 30*sc, 3.5f*sc, glow);
+        cv_rrect(&C, cx + 48*sc, cy + 8*sc, 18*sc, 22*sc, 2, dim);
+    }
+}
 static void draw_settings(void) {
-    float x = 150, y = 150, w = 680, h = 420;
+    float x = 40, y = 70, w = 900, h = 560;
     cv_rrect(&C, x, y, w, h, 30, rgb(0x05061a, 1.0f));
     cv_rrect_line(&C, x, y, w, h, 30, 3, rgb(0xffd93d, 0.6f));
-    cv_text_center(&C, x + w / 2, y + 64, "Power", 52, rgb(0xffffff, 1));
-    cv_text_center(&C, x + w / 2, y + 104, "1 helper is steady, 2 helpers is faster", 26, rgb(0xaebcff, 1));
-    const char *rows[2] = { "Helpers (cores)", "Memory limit" };
-    for (int r = 0; r < 2; r++) {
-        float ry = y + 170 + r * 100;
-        if (settings_row == r) cv_rrect(&C, x + 24, ry - 44, w - 48, 80, 18, rgb(0xffffff, 0.10f));
-        cv_text(&C, x + 50, ry, rows[r], 32, rgb(0xffffff, 0.95f));
-        if (r == 0) {
-            for (int i = 0; i < 2; i++) cv_rrect(&C, x + 380 + i * 70, ry - 30, 56, 40, 10, i < power ? rgb(0xffd93d, 1) : rgb(0xffffff, 0.15f));
-        } else {
-            char buf[32];
-            if (mem_cap_idx == 0) snprintf(buf, sizeof buf, "no limit"); else snprintf(buf, sizeof buf, "%zu MB", MEM_CAPS[mem_cap_idx] >> 20);
-            cv_text_right(&C, x + w - 60, ry, buf, 32, rgb(0x6bdc6b, 1));
-        }
+    cv_text_center(&C, x + w / 2, y + 58, "Time machine", 52, rgb(0xffffff, 1));
+    cv_text_center(&C, x + w / 2, y + 98, "Travel through computer history and change how fast the digits appear", 24, rgb(0xaebcff, 1));
+    draw_era_icon(era, x + 200, y + 280, 1.15f);
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s  %s", ERAS[era].name, ERAS[era].year);
+    cv_text(&C, x + 380, y + 210, buf, 40, rgb(0xfff1a8, 1));
+    cv_text(&C, x + 380, y + 258, ERAS[era].fact, 22, rgb(0xffffff, 0.9f));
+    double rate = ERAS[era].rate;
+    if (ERAS[era].approx) snprintf(buf, sizeof buf, rate >= 100 ? "about %.0f digits a second" : "about %.1f digits a second", rate);
+    else if (rate < 1) snprintf(buf, sizeof buf, "%.3f digits a second", rate);
+    else snprintf(buf, sizeof buf, "%.1f digits a second", rate);
+    cv_text(&C, x + 380, y + 310, buf, 28, rgb(0x6bdc6b, 1));
+    if (era >= 7) snprintf(buf, sizeof buf, "%d helper%s", ERAS[era].helpers, ERAS[era].helpers == 1 ? "" : "s");
+    else snprintf(buf, sizeof buf, "digits are revealed at this era's pace");
+    cv_text(&C, x + 380, y + 352, buf, 22, rgb(0xc9d6ff, 0.9f));
+    for (int i = 0; i < era_count; i++) {
+        float px = x + 70 + i * 88;
+        cv_circle(&C, px, y + 450, i == era ? 12 : 7, i == era ? rgb(0xffd93d, 1) : rgb(0xffffff, 0.25f));
     }
-    cv_text_center(&C, x + w / 2, y + h - 30, "D-pad  change      X  close", 24, rgb(0xffffff, 0.7f));
+    if (settings_row == 1) cv_text(&C, x + 80, y + 510, "Memory limit", 24, rgb(0xffffff, 0.9f));
+    else cv_text(&C, x + 80, y + 510, "D-pad or LB/RB  change era", 24, rgb(0xffffff, 0.75f));
+    {
+        char mb[40];
+        if (mem_cap_idx == 0) snprintf(mb, sizeof mb, "Memory limit: no limit");
+        else snprintf(mb, sizeof mb, "Memory limit: %zu MB", MEM_CAPS[mem_cap_idx] >> 20);
+        cv_text_right(&C, x + w - 60, y + 510, mb, 24, rgb(0x6bdc6b, 1));
+    }
+    cv_text_center(&C, x + w / 2, y + h - 18, "X  close", 20, rgb(0xffffff, 0.65f));
+}
+
+
+static void mile_set(const char *fmt, ...);
+/* ---------------------------------------------------------------- sand line */
+typedef struct { const char *name; double metres; int height; const char *phrase; } sand_mark;
+static const sand_mark SAND[] = {
+    { "a hamster", 0.08, 1, "as tall as a hamster!" },
+    { "a cat", 0.25, 1, "as tall as a cat!" },
+    { "a dog", 0.50, 1, "as tall as a dog!" },
+    { "a person", 1.70, 1, "as tall as a person!" },
+    { "a lamp post", 4.0, 1, "as tall as a lamp post!" },
+    { "a double-decker bus", 4.4, 1, "as tall as a double-decker bus!" },
+    { "a block of flats", 18.0, 1, "as tall as a block of flats!" },
+    { "an office tower", 100.0, 1, "as tall as an office tower!" },
+    { "a skyscraper", 300.0, 1, "as tall as a skyscraper!" },
+    { "Tring", 48557.8, 0, "as far as Tring!" },
+    { "Paris", 343556.5, 0, "as far as Paris!" },
+    { "Dubai", 5473437.3, 0, "as far as Dubai!" },
+    { "Hong Kong", 9623009.4, 0, "as far as Hong Kong!" },
+    { "Sydney", 16993956.9, 0, "as far as Sydney!" },
+    { "Wellington", 18814034.4, 0, "as far as Wellington!" },
+    { "the Moon", 384400000.0, 0, "as far as the Moon!" },
+};
+static int sand_n = 16;
+static int sand_seen = -1;
+static double sand_metres(double digits) { return digits * 0.0005; }
+static void sand_length_text(char *buf, size_t n, double metres) {
+    if (metres < 1.0) snprintf(buf, n, "%.0f cm", metres * 100.0);
+    else if (metres < 1000.0) snprintf(buf, n, "%.1f m", metres);
+    else if (metres < 1000000.0) snprintf(buf, n, "%.1f km", metres / 1000.0);
+    else snprintf(buf, n, "%.0f km", metres / 1000.0);
+}
+static void sand_eta_text(char *buf, size_t n, double seconds) {
+    if (seconds < 90) snprintf(buf, n, "about %.0f seconds", seconds);
+    else if (seconds < 5400) snprintf(buf, n, "about %.0f minutes", seconds / 60.0);
+    else if (seconds < 172800) snprintf(buf, n, "about %.0f hours", seconds / 3600.0);
+    else if (seconds < 86400.0 * 60) snprintf(buf, n, "about %.0f days", seconds / 86400.0);
+    else snprintf(buf, n, "about %.0f years", seconds / (86400.0 * 365.25));
+}
+static void check_sand(void) {
+    double digits = shown;
+    int passed = -1;
+    for (int i = 0; i < sand_n; i++) if (digits * 0.0005 >= SAND[i].metres) passed = i;
+    if (sand_seen < 0) { sand_seen = passed; return; }
+    if (passed > sand_seen) {
+        sand_seen = passed;
+        mile_set("The sand is %s", SAND[passed].phrase);
+    }
+}
+static void draw_sand_silhouette(int i, float x, float ground, float h) {
+    col k = rgb(0xffe6a8, 0.95f);
+    if (i == 0) { /* hamster */
+        cv_circle(&C, x, ground - h*0.45f, h*0.42f, k);
+        cv_circle(&C, x - h*0.22f, ground - h*0.78f, h*0.16f, k);
+        cv_circle(&C, x + h*0.22f, ground - h*0.78f, h*0.16f, k);
+    } else if (i == 1) { /* cat */
+        cv_rrect(&C, x - h*0.28f, ground - h*0.62f, h*0.56f, h*0.62f, h*0.2f, k);
+        cv_circle(&C, x, ground - h*0.72f, h*0.26f, k);
+        float ear1[] = { x - h*0.22f, ground - h*0.86f, x - h*0.10f, ground - h, x - h*0.02f, ground - h*0.82f };
+        float ear2[] = { x + h*0.22f, ground - h*0.86f, x + h*0.10f, ground - h, x + h*0.02f, ground - h*0.82f };
+        cv_poly(&C, ear1, 3, k); cv_poly(&C, ear2, 3, k);
+    } else if (i == 2) { /* dog */
+        cv_rrect(&C, x - h*0.42f, ground - h*0.55f, h*0.78f, h*0.38f, h*0.12f, k);
+        cv_circle(&C, x + h*0.32f, ground - h*0.62f, h*0.22f, k);
+        cv_rrect(&C, x - h*0.34f, ground - h*0.22f, h*0.10f, h*0.22f, 3, k);
+        cv_rrect(&C, x + h*0.16f, ground - h*0.22f, h*0.10f, h*0.22f, 3, k);
+    } else if (i == 3) { /* person */
+        cv_circle(&C, x, ground - h*0.86f, h*0.13f, k);
+        cv_rrect(&C, x - h*0.16f, ground - h*0.72f, h*0.32f, h*0.40f, h*0.08f, k);
+        cv_rrect(&C, x - h*0.14f, ground - h*0.34f, h*0.10f, h*0.34f, 3, k);
+        cv_rrect(&C, x + h*0.04f, ground - h*0.34f, h*0.10f, h*0.34f, 3, k);
+    } else if (i == 4) { /* lamp post */
+        cv_rrect(&C, x - h*0.04f, ground - h*0.92f, h*0.08f, h*0.92f, 3, k);
+        cv_circle(&C, x, ground - h*0.92f, h*0.10f, rgb(0xfff1a8, 1));
+    } else if (i == 5) { /* bus */
+        cv_rrect(&C, x - h*0.55f, ground - h*0.92f, h*1.10f, h*0.78f, h*0.08f, k);
+        cv_rrect(&C, x - h*0.46f, ground - h*0.84f, h*0.92f, h*0.22f, 3, rgb(0x1a2a66, 1));
+        cv_rrect(&C, x - h*0.46f, ground - h*0.54f, h*0.92f, h*0.20f, 3, rgb(0x1a2a66, 1));
+        cv_circle(&C, x - h*0.30f, ground - h*0.10f, h*0.10f, rgb(0x222222, 1));
+        cv_circle(&C, x + h*0.30f, ground - h*0.10f, h*0.10f, rgb(0x222222, 1));
+    } else if (i <= 8) { /* buildings */
+        float w = i == 6 ? h*0.9f : h*0.55f;
+        cv_rrect(&C, x - w/2, ground - h, w, h, 4, k);
+        int rows = i == 6 ? 4 : i == 7 ? 7 : 10;
+        for (int r = 0; r < rows; r++) for (int c = 0; c < 3; c++)
+            cv_rrect(&C, x - w*0.32f + c*w*0.24f, ground - h + h*0.08f + r*(h*0.82f/rows), w*0.12f, h*0.05f, 1, rgb(0x1a2a66, 0.9f));
+    } else if (i == 15) { /* moon */
+        cv_circle(&C, x, ground - h*0.5f, h*0.42f, rgb(0xf2f0d8, 1));
+        cv_circle(&C, x - h*0.12f, ground - h*0.58f, h*0.08f, rgb(0xd8d4b8, 1));
+    } else { /* place marker */
+        cv_circle(&C, x, ground - h*0.62f, h*0.22f, k);
+        float pin[] = { x - h*0.16f, ground - h*0.52f, x + h*0.16f, ground - h*0.52f, x, ground };
+        cv_poly(&C, pin, 3, k);
+        cv_circle(&C, x, ground - h*0.62f, h*0.08f, rgb(0x1a2a66, 1));
+    }
+}
+static void draw_sand(const snap *s, float t) {
+    draw_background(t, 0);
+    double digits = shown;
+    double metres = sand_metres(digits);
+    int passed = -1;
+    for (int i = 0; i < sand_n; i++) if (metres >= SAND[i].metres) passed = i;
+    int next = passed + 1;
+    if (next >= sand_n) next = sand_n - 1;
+    int show = passed >= 0 ? passed : 0;
+    cv_text_center(&C, 470, 128, "How long is your line of sand?", 40, rgb(0xffffff, 0.96f));
+    cv_text_center(&C, 470, 166, "If each digit were a grain of sand, about half a millimetre...", 24, rgb(0xc9d6ff, 0.9f));
+    char len[48], line[128];
+    sand_length_text(len, sizeof len, metres);
+    if (passed >= 0) snprintf(line, sizeof line, "%s  —  %s", len, SAND[passed].phrase);
+    else snprintf(line, sizeof line, "%s  —  shorter than a hamster", len);
+    cv_text_center(&C, 470, 214, line, 36, rgb(0xfff1a8, 1));
+
+    float ground = 560;
+    float colx = 250;
+    double target_m = SAND[next].metres;
+    float frac = target_m > 0 ? (float)(metres / target_m) : 0;
+    if (frac > 1) frac = 1;
+    float maxh = 340;
+    float colh = 18 + frac * (maxh - 18);
+    cv_rrect(&C, colx - 28, ground - maxh, 56, maxh, 16, rgb(0xffffff, 0.08f));
+    cv_rrect(&C, colx - 28, ground - colh, 56, colh, 16, rgb(0xe2c27a, 0.95f));
+    cv_text_center(&C, colx, ground + 34, "sand", 22, rgb(0xffffff, 0.75f));
+    draw_sand_silhouette(show, 470, ground, 220);
+    cv_text_center(&C, 470, ground + 34, passed >= 0 ? SAND[passed].name : "not yet a hamster", 24, rgb(0xffffff, 0.85f));
+
+    float px = 700;
+    cv_text(&C, px, 250, "Next stop", 24, rgb(0xaebcff, 1));
+    cv_text(&C, px, 292, SAND[next].name, 36, rgb(0xffffff, 1));
+    char need[48]; sand_length_text(need, sizeof need, SAND[next].metres);
+    snprintf(line, sizeof line, "at %s", need);
+    cv_text(&C, px, 328, line, 24, rgb(0xc9d6ff, 0.9f));
+    cv_rrect(&C, px, 356, 200, 18, 8, rgb(0xffffff, 0.12f));
+    cv_rrect(&C, px, 356, 200 * frac, 18, 8, rgb(0x6bdc6b, 0.95f));
+
+    double rate = era_rate();
+    if (s->paused && s->dps > 0 && s->dps < rate) rate = s->dps;
+    double need_digits = SAND[next].metres / 0.0005 - digits;
+    if (need_digits < 0) need_digits = 0;
+    char eta[64];
+    if (rate <= 0) snprintf(eta, sizeof eta, "waiting for digits");
+    else sand_eta_text(eta, sizeof eta, need_digits / rate);
+    snprintf(line, sizeof line, "%s in %s", SAND[next].name, eta);
+    cv_text(&C, px, 420, line, 24, rgb(0xfff1a8, 0.95f));
+    snprintf(line, sizeof line, "at %s speed", ERAS[era].name);
+    cv_text(&C, px, 454, line, 20, rgb(0xc9d6ff, 0.85f));
+    if (SAND[next].metres > 20000) cv_text(&C, px, 490, "A far next stop, not soon", 20, rgb(0xffd0a0, 0.9f));
+    if (s->paused) cv_text_center(&C, 470, 640, "The memory limit is on, so digits now arrive slowly.", 22, rgb(0xffd93d, 0.95f));
+    else cv_text_center(&C, 470, 640, "Tring and beyond need far more digits than this Pi can hold.", 20, rgb(0xc9d6ff, 0.75f));
+    (void)s;
 }
 
 /* ---------------------------------------------------------------- milestones */
@@ -704,15 +973,15 @@ static int find_seq(const snap *s, const char *seq, uint64_t from) {
 static uint64_t mile_next_pow = 100;
 static int found_feynman, found_archie, found_holly;
 static void check_milestones(const snap *s) {
-    if (s->n >= mile_next_pow) {
+    if (shown >= mile_next_pow) {
         char num[32]; fmt_commas(num, mile_next_pow);
         if (mile_next_pow == 100) mile_set("100 digits! More than a whole page of a book!");
         else mile_set("%s digits! Wow!", num);
         mile_next_pow *= 10;
     }
-    if (!found_feynman && s->n >= 768) { found_feynman = 1; mile_set("The Feynman point: six 9s in a row at digit 762!"); }
-    if (!found_archie && s->n > 1) { int p = find_seq(s, "1202", 1); if (p > 0) { found_archie = 1; mile_set("Found 1202 at digit %d: Archie's birthday, 12 February!", p); } }
-    if (!found_holly && s->n > 1) { int p = find_seq(s, "0204", 1); if (p > 0) { found_holly = 1; mile_set("Found 0204 at digit %d: Holly's birthday, 2 April!", p); } }
+    if (!found_feynman && shown >= 768) { found_feynman = 1; mile_set("The Feynman point: six 9s in a row at digit 762!"); }
+    if (!found_archie && s->n > 1) { int p = find_seq(s, "1202", 1); if (p > 0 && shown >= p) { found_archie = 1; mile_set("Found 1202 at digit %d: Archie's birthday, 12 February!", p); } }
+    if (!found_holly && s->n > 1) { int p = find_seq(s, "0204", 1); if (p > 0 && shown >= p) { found_holly = 1; mile_set("Found 0204 at digit %d: Holly's birthday, 2 April!", p); } }
     mile_checked = s->n;
 }
 static void draw_milestone(float dt) {
@@ -730,7 +999,7 @@ static void draw_hints(float dt) {
     if (hint_t <= 0) return;
     hint_t -= dt;
     float a = clampf(hint_t, 0, 1) * 0.85f;
-    cv_text(&C, 30, H - 24, "LB/RB  change view     Y  dashboard     X  power     Start  mute     Back  quit", 22, rgb(0xffffff, a));
+    cv_text(&C, 30, H - 24, "LB/RB  change view     Y  dashboard     X  time machine     Start  mute     Back  quit", 22, rgb(0xffffff, a));
 }
 
 /* ---------------------------------------------------------------- GL present */
@@ -752,64 +1021,27 @@ static void gl_setup(void) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-/* ---- SDF text, generated at startup from the baked alpha atlas ---- */
+/* ---- SDF text from a smooth distance field baked from high-res Fredoka outlines ---- */
+#include "font_sdf.h"
 #define SDF_PAD 6
 static GLuint sdf_tex, sdf_prog, sdf_vao, sdf_vbo;
-static unsigned char *sdf_pix;
-static int sdf_w = FONT_AW, sdf_h = FONT_AH;
+static int sdf_w = SDF_AW, sdf_h = SDF_AH;
 static float out_sx = 1, out_sy = 1;
+
+static const sdf_glyph *sdf_glyph_find(unsigned cp) {
+    for (size_t i = 0; i < sizeof SDF_GLYPHS / sizeof SDF_GLYPHS[0]; i++) if (SDF_GLYPHS[i].cp == cp) return &SDF_GLYPHS[i];
+    return &SDF_GLYPHS[0];
+}
 
 static void sdf_build(void) {
     int w = sdf_w, h = sdf_h;
-    sdf_pix = malloc((size_t)w * h);
-    /* chamfer distance to nearest pixel of opposite coverage */
-    const float INF = 1e6f;
-    float *din = malloc((size_t)w * h * sizeof(float));
-    float *dout = malloc((size_t)w * h * sizeof(float));
-    for (int i = 0; i < w * h; i++) {
-        int inside = FONT_ALPHA[i] >= 128;
-        din[i] = inside ? INF : 0;
-        dout[i] = inside ? 0 : INF;
-    }
-    for (int pass = 0; pass < 2; pass++) {
-        float *d = pass ? dout : din;
-        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-            int i = y * w + x;
-            float v = d[i];
-            if (x > 0) v = fminf(v, d[i - 1] + 1);
-            if (y > 0) v = fminf(v, d[i - w] + 1);
-            if (x > 0 && y > 0) v = fminf(v, d[i - w - 1] + 1.4142f);
-            if (x + 1 < w && y > 0) v = fminf(v, d[i - w + 1] + 1.4142f);
-            d[i] = v;
-        }
-        for (int y = h - 1; y >= 0; y--) for (int x = w - 1; x >= 0; x--) {
-            int i = y * w + x;
-            float v = d[i];
-            if (x + 1 < w) v = fminf(v, d[i + 1] + 1);
-            if (y + 1 < h) v = fminf(v, d[i + w] + 1);
-            if (x + 1 < w && y + 1 < h) v = fminf(v, d[i + w + 1] + 1.4142f);
-            if (x > 0 && y + 1 < h) v = fminf(v, d[i + w - 1] + 1.4142f);
-            d[i] = v;
-        }
-    }
-    const float spread = 8.0f;
-    for (int i = 0; i < w * h; i++) {
-        float sd = din[i] - dout[i]; /* positive inside? din is distance to outside for inside pixels */
-        /* din is 0 outside, distance to outside for inside. dout is 0 inside, distance to inside for outside.
-           signed distance positive inside = din - dout */
-        float v = 0.5f + sd / (2.0f * spread);
-        if (v < 0) v = 0;
-        if (v > 1) v = 1;
-        sdf_pix[i] = (unsigned char)(v * 255.0f + 0.5f);
-    }
-    free(din); free(dout);
     glGenTextures(1, &sdf_tex);
     glBindTexture(GL_TEXTURE_2D, sdf_tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, sdf_pix);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, SDF_ALPHA);
     const char *vs[] = {
         "#version 310 es\nlayout(location=0) in vec2 p; layout(location=1) in vec2 t; layout(location=2) in vec4 c;\n"
         "uniform vec2 res; out vec2 uv; out vec4 col;\n"
@@ -847,7 +1079,7 @@ static void sdf_draw_cmds(int dw, int dh) {
         const char *s = tc->s;
         while (*s) {
             unsigned cp = utf8_next(&s);
-            const glyph *g = glyph_find(cp);
+            const sdf_glyph *g = sdf_glyph_find(cp);
             if (g->w && g->h) {
                 float gx = x + g->bx * sc;
                 float gy = tc->y - FONT_ASC * sc + g->by * sc;
@@ -994,12 +1226,13 @@ int main(int argc, char **argv) {
     else if (headless && !getenv("PF_MENU")) subject = 1; /* tests of pi stay on pi */
     if (subject == 1 || subject == 2) { G.subject = subject; atomic_store(&music_subject, subject); if (headless && !getenv("PF_WAIT")) { gen_start(&G); gen_started = 1; } else waiting_start = 1; }
     mgs_audio_init((headless || getenv("MGS_MUTE")) ? 0 : 1, &music_cb, 7);
-    printf("pi-forever: ready. A skip intro, LB/RB view, Y dashboard, X power, Start mute, Back/Guide quit\n");
+    printf("pi-forever: ready. A skip intro, LB/RB view, Y dashboard, X time machine, Start mute, Back/Guide quit\n");
 
     const double DT = 1.0 / 60.0;
     double intro_t = 0; int intro = 1;
     if (getenv("PF_SKIP")) { intro = 0; }
     if (getenv("PF_VIEW")) view_mode = atoi(getenv("PF_VIEW"));
+    if (getenv("PF_ERA")) { era = atoi(getenv("PF_ERA")); if (era < 0) era = 0; if (era >= era_count) era = era_count - 1; power = ERAS[era].helpers; }
     if (getenv("PF_SETTINGS")) settings_on = 1;
     if (getenv("PF_DASH")) dash_on = atoi(getenv("PF_DASH"));
     double start = now_s(), prev = start, acc = 0, stat_t = start;
@@ -1043,16 +1276,20 @@ int main(int argc, char **argv) {
                 shown = 0;
             }
             if (!intro) {
-                if (in.pressed & MGS_RB) view_mode = (view_mode + 1) % 3;
-                if (in.pressed & MGS_LB) view_mode = (view_mode + 2) % 3;
+                if (!settings_on && (in.pressed & MGS_RB)) view_mode = (view_mode + 1) % 4;
+                if (!settings_on && (in.pressed & MGS_LB)) view_mode = (view_mode + 3) % 4;
                 if (in.pressed & MGS_Y) dash_on = !dash_on;
                 if (in.pressed & MGS_X) settings_on = !settings_on;
                 if (settings_on) {
                     if (in.pressed & MGS_UP) settings_row = 0;
                     if (in.pressed & MGS_DOWN) settings_row = 1;
-                    if (in.pressed & MGS_RIGHT) { if (settings_row == 0 && power < 2) power++; if (settings_row == 1) mem_cap_idx = (mem_cap_idx + 1) % 4; }
-                    if (in.pressed & MGS_LEFT) { if (settings_row == 0 && power > 1) power--; if (settings_row == 1) mem_cap_idx = (mem_cap_idx + 3) % 4; }
+                    int step = 0;
+                    if (in.pressed & (MGS_RIGHT | MGS_RB)) step = 1;
+                    if (in.pressed & (MGS_LEFT | MGS_LB)) step = -1;
+                    if (settings_row == 0 && step) { era += step; if (era < 0) era = 0; if (era >= era_count) era = era_count - 1; }
+                    if (settings_row == 1 && step) { mem_cap_idx = (mem_cap_idx + (step > 0 ? 1 : 3)) % 4; }
                     G.mem_cap = MEM_CAPS[mem_cap_idx];
+                    power = ERAS[era].helpers;
                     atomic_store(&G.power, power);
                 }
             }
@@ -1064,7 +1301,11 @@ int main(int argc, char **argv) {
         snap s; take_snap(&s);
         /* glide the shown digit count toward the real count */
         double target = (double)s.n;
-        if (shown < target) { shown += 12.0 * DT; if (shown > target) shown = target; }
+        if (!waiting_start && shown < target) {
+            double rate = era_rate();
+            shown += rate * DT;
+            if (shown > target) shown = target;
+        }
         {
             uint64_t idx = (uint64_t)shown;
             pthread_mutex_lock(&G.mx);
@@ -1072,6 +1313,7 @@ int main(int argc, char **argv) {
             pthread_mutex_unlock(&G.mx);
         }
         if (!intro && !waiting_start && subject != 2) check_milestones(&s);
+        if (!intro && !waiting_start) check_sand();
         if (!intro && waiting_start) {
             draw_background(sim_t, 0);
             cv_text_center(&C, W / 2, 250, "3.", 220, rgb(0xfff1a8, 1));
@@ -1083,8 +1325,9 @@ int main(int argc, char **argv) {
             if (settings_on) draw_background(sim_t, 0);
             else if (view_mode == 0) draw_golden_spiral(&s, sim_t);
             else if (view_mode == 1) draw_sunflower(&s, sim_t);
-            else draw_ratios(&s, sim_t);
-            if (dash_on) draw_dashboard(&s, sim_t, power);
+            else if (view_mode == 2) draw_ratios(&s, sim_t);
+            else draw_sand(&s, sim_t);
+            if (dash_on && !settings_on && view_mode != 3) draw_dashboard(&s, sim_t, power);
             draw_milestone((float)DT);
             draw_hints((float)DT);
             if (settings_on) draw_settings();
@@ -1093,8 +1336,9 @@ int main(int argc, char **argv) {
             if (settings_on) { }
             else if (view_mode == 0) draw_trail(&s, sim_t);
             else if (view_mode == 1) draw_walk(&s, sim_t);
-            else draw_river(&s, sim_t);
-            if (dash_on) draw_dashboard(&s, sim_t, power);
+            else if (view_mode == 2) draw_river(&s, sim_t);
+            else draw_sand(&s, sim_t);
+            if (dash_on && !settings_on && view_mode != 3) draw_dashboard(&s, sim_t, power);
             draw_milestone((float)DT);
             draw_hints((float)DT);
             if (settings_on) draw_settings();
