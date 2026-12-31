@@ -1,0 +1,674 @@
+/* Pi Forever - Modern Game Studio. A pi digit generator for the Zen Station, made for children.
+ * C on Raspberry Pi OS Lite: EGL + OpenGL ES 3.1 onto DRM/KMS through GBM (the software canvas is uploaded as a
+ * texture and shown), evdev Xbox controller, synthesised audio. Digits of pi are computed forever by Gibbons'
+ * unbounded spigot on a home-made bignum, on a worker thread. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <math.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+#include "pi_gen.h"
+#include "gen_thread.h"
+#include "canvas.h"
+#include "gl.h"
+#include "input.h"
+#include "audio.h"
+
+#define W 1280
+#define H 720
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+static volatile sig_atomic_t g_quit;
+static void on_quit(int s) { (void)s; g_quit = 1; }
+
+/* digit colours: bright, friendly, distinct */
+static const unsigned DIGCOL[10] = { 0xff5d73, 0xff9f43, 0xffd93d, 0x6bdc6b, 0x2ed8c3, 0x4aa8ff, 0x7c7cff, 0xb57bff, 0xff7bd5, 0xfff1a8 };
+static col dcol(int d, float a) { return rgb(DIGCOL[d % 10], a); }
+
+static gen G;
+static cv C;
+
+/* snapshot of generator state for drawing */
+typedef struct {
+    uint64_t n; double dps, elapsed; uint64_t count[10]; int best_run, best_digit; uint64_t best_pos; size_t mem; uint64_t steps;
+    int paused;
+} snap;
+static uint8_t *SNAP; static uint64_t SNAP_CAP;
+static void take_snap(snap *s) {
+    pthread_mutex_lock(&G.mx);
+    if (G.n > SNAP_CAP) { SNAP_CAP = G.n * 2 + 1024; SNAP = realloc(SNAP, SNAP_CAP); }
+    memcpy(SNAP, G.dig, G.n);
+    s->n = G.n; s->dps = G.dps; memcpy(s->count, G.count, sizeof s->count);
+    s->best_run = G.best_run; s->best_digit = G.best_digit; s->best_pos = G.best_pos; s->mem = G.mem + G.n; s->steps = G.steps;
+    s->paused = G.paused_mem;
+    pthread_mutex_unlock(&G.mx);
+    s->elapsed = gnow() - G.t_start;
+}
+
+/* ---------------------------------------------------------------- text helpers */
+static void fmt_commas(char *out, uint64_t v) {
+    char t[32]; int n = snprintf(t, sizeof t, "%llu", (unsigned long long)v), k = 0;
+    for (int i = 0; i < n; i++) { out[k++] = t[i]; if ((n - i - 1) % 3 == 0 && i != n - 1) out[k++] = ','; }
+    out[k] = 0;
+}
+static void fmt_time(char *out, double s) {
+    int h = (int)(s / 3600), m = (int)(s / 60) % 60, ss = (int)s % 60;
+    if (h) snprintf(out, 32, "%d:%02d:%02d", h, m, ss); else snprintf(out, 32, "%d:%02d", m, ss);
+}
+
+/* ---------------------------------------------------------------- background */
+static float star_x[90], star_y[90], star_p[90];
+static void stars_init(void) { uint32_t r = 12345; for (int i = 0; i < 90; i++) { r = r * 1664525u + 1013904223u; star_x[i] = (r >> 8) % W; r = r * 1664525u + 1013904223u; star_y[i] = (r >> 8) % H; r = r * 1664525u + 1013904223u; star_p[i] = (r >> 8) % 628 / 100.0f; } }
+static void draw_background(float t, int warm) {
+    if (warm) cv_background(&C, rgb(0x1b1140, 1), rgb(0x3a1d5c, 1), 900, 380, 620, rgb(0xff7ab8, 0.35f), t);
+    else cv_background(&C, rgb(0x0b1030, 1), rgb(0x1d1a55, 1), 420, 360, 700, rgb(0x3f6bff, 0.30f), t);
+    for (int i = 0; i < 90; i++) {
+        float a = 0.25f + 0.35f * (0.5f + 0.5f * sinf(t * 1.3f + star_p[i]));
+        cv_circle(&C, star_x[i], star_y[i], 1.2f + (i % 3) * 0.6f, rgb(0xffffff, a));
+    }
+}
+
+/* ---------------------------------------------------------------- intro */
+/* phases: 0 title+question, 1 wheel unrolling, 2 polygons, 3 let's find the digits */
+static const float PH_END[4] = { 7.0f, 24.0f, 42.0f, 49.0f };
+static void draw_wheel_scene(float t) {
+    /* t: seconds into the wheel phase (0..17) */
+    float D = 150, R = D / 2, base = 470, x0 = 250;
+    float roll = clampf((t - 2.0f) / 10.0f, 0, 1); roll = roll * roll * (3 - 2 * roll);
+    float dist = roll * 3.14159265f * D;
+    float cx = x0 + dist, cy = base - R;
+    /* the line the wheel rolls along */
+    cv_line(&C, 120, base, 1180, base, 4, rgb(0xffffff, 0.55f));
+    /* diameter marks along the line */
+    for (int k = 0; k <= 4; k++) {
+        float x = x0 + k * D;
+        float show = clampf((t - 1.0f - k * 0.3f) * 2, 0, 1);
+        if (show <= 0) continue;
+        cv_line(&C, x, base - 14, x, base + 14, 4, rgb(0xffffff, 0.8f * show));
+        char lab[8]; snprintf(lab, sizeof lab, "%d", k);
+        if (k > 0) cv_text_center(&C, x, base + 52, lab, 34, rgb(0xffffff, 0.85f * show));
+    }
+    /* coloured trail: the paint from the rim */
+    if (dist > 1) cv_line(&C, x0, base - 3, x0 + dist, base - 3, 8, rgb(0xffd93d, 0.95f));
+    /* diameter brackets under pairs of marks, appearing as the wheel passes */
+    for (int k = 0; k < 3; k++) {
+        float a = x0 + k * D, b = a + D;
+        float passed = clampf((x0 + dist - b) / 40.0f, 0, 1);
+        if (passed <= 0) continue;
+        float y = base + 78;
+        cv_line(&C, a, y, b, y, 5, rgb(DIGCOL[k * 2 + 1], passed));
+        cv_line(&C, a, y - 8, a, y + 8, 4, rgb(DIGCOL[k * 2 + 1], passed));
+        cv_line(&C, b, y - 8, b, y + 8, 4, rgb(DIGCOL[k * 2 + 1], passed));
+        char lab[32]; snprintf(lab, sizeof lab, "diameter");
+        cv_text_center(&C, (a + b) / 2, y + 36, lab, 24, rgb(DIGCOL[k * 2 + 1], passed));
+    }
+    /* the leftover bit beyond 3 diameters */
+    if (roll >= 1) {
+        float a = clampf((t - 12.5f) * 1.5f, 0, 1);
+        float b = x0 + 3 * D, e = x0 + dist;
+        cv_line(&C, b, base - 40, e, base - 40, 6, rgb(0xff5d73, a));
+        cv_line(&C, b, base - 50, b, base - 30, 4, rgb(0xff5d73, a));
+        cv_line(&C, e, base - 50, e, base - 30, 4, rgb(0xff5d73, a));
+        cv_text_center(&C, (b + e) / 2 + 10, base - 150, "a little bit more!", 28, rgb(0xff8fa0, a));
+    }
+    /* wheel */
+    cv_circle(&C, cx, cy, R, rgb(0x8fd3ff, 0.18f));
+    cv_ring(&C, cx, cy, R, 7, rgb(0xbfe6ff, 0.95f));
+    float ang = dist / R;   /* rotation */
+    for (int k = 0; k < 8; k++) { float a = ang + k * 3.14159265f / 4; cv_line(&C, cx, cy, cx + cosf(a) * (R - 4), cy + sinf(a) * (R - 4), 3, rgb(0xbfe6ff, 0.45f)); }
+    /* the painted point on the rim: starts at the bottom */
+    float pa = 3.14159265f / 2 + ang;
+    float px = cx + cosf(pa) * R, py = cy + sinf(pa) * R;
+    /* trace of the painted point (a cycloid) while rolling */
+    if (t > 1.5f) {
+        float px0 = x0, py0 = cy;
+        float prevx = px0, prevy = base;
+        int steps = 120;
+        for (int i = 1; i <= steps; i++) {
+            float dd = dist * i / steps, aa = 3.14159265f / 2 + dd / R, ccx = x0 + dd;
+            float qx = ccx + cosf(aa) * R, qy = cy + sinf(aa) * R;
+            cv_line(&C, prevx, prevy, qx, qy, 3, rgb(0xffd93d, 0.35f));
+            prevx = qx; prevy = qy;
+        }
+    }
+    cv_circle(&C, px, py, 11, rgb(0xffd93d, 1));
+    cv_circle(&C, cx, cy, 8, rgb(0xffffff, 0.9f));
+    /* diameter drawn across the wheel */
+    cv_line(&C, cx - R, cy, cx + R, cy, 5, rgb(0xff9f43, 0.95f));
+    cv_text_center(&C, cx, cy - 12, "diameter", 24, rgb(0xffc58a, 1));
+    /* captions */
+    cv_text_center(&C, W / 2, 90, "How many times does a circle's diameter fit around its edge?", 44, rgb(0xffffff, 1));
+    if (t < 2.0f) cv_text_center(&C, W / 2, 150, "Let's roll a wheel along a line and see!", 32, rgb(0xc9d6ff, clampf(t, 0, 1)));
+    if (roll >= 1) {
+        float a = clampf((t - 13.0f), 0, 1);
+        cv_rrect(&C, 250, 600, 780, 80, 24, rgb(0x000020, 0.45f * a));
+        cv_text_center(&C, W / 2, 655, "3 times... and a little bit more!  That is pi.", 40, rgb(0xfff1a8, a));
+    }
+}
+
+static void draw_polygon_scene(float t) {
+    /* Archimedes: polygons inside and outside the circle squeeze pi */
+    static const int NS[5] = { 6, 12, 24, 48, 96 };
+    int stage = (int)clampf(t / 3.2f, 0, 4.99f);
+    float local = t - stage * 3.2f;
+    float cx = 400, cy = 400, R = 210;
+    cv_text_center(&C, W / 2, 80, "Archimedes squeezed pi between shapes", 46, rgb(0xffffff, 1));
+    cv_text_center(&C, W / 2, 128, "A shape inside the circle is shorter than the edge; a shape outside is longer.", 28, rgb(0xc9d6ff, 1));
+    int n = NS[stage];
+    float appear = clampf(local * 2.0f, 0, 1);
+    /* outside polygon */
+    float Ro = R / cosf(3.14159265f / n);
+    float pts[2 * 100];
+    for (int pass = 0; pass < 2; pass++) {
+        int m = pass == 0 ? n : n;
+        float rr = pass == 0 ? Ro : R;
+        float rot = pass == 0 ? 3.14159265f / n : 0;
+        for (int i = 0; i < m; i++) { float a = rot + i * 6.2831853f / m - 3.14159265f / 2; pts[2*i] = cx + cosf(a) * rr; pts[2*i+1] = cy + sinf(a) * rr; }
+        for (int i = 0; i < m; i++) { int j = (i + 1) % m; cv_line(&C, pts[2*i], pts[2*i+1], pts[2*j], pts[2*j+1], pass == 0 ? 4 : 5, pass == 0 ? rgb(0xff7bd5, 0.9f * appear) : rgb(0x6bdc6b, 0.95f * appear)); }
+    }
+    cv_circle(&C, cx, cy, R, rgb(0x4aa8ff, 0.18f));
+    cv_ring(&C, cx, cy, R, 4, rgb(0x9fd0ff, 0.9f));
+    cv_line(&C, cx - R, cy, cx + R, cy, 3, rgb(0xff9f43, 0.8f));
+    /* numbers: perimeter / diameter */
+    double in = n * sin(M_PI / n) / 1.0 * 1.0;  /* perimeter/(2R) = n sin(pi/n) */
+    double out = n * tan(M_PI / n);
+    float tx = 760;
+    char buf[64];
+    cv_rrect(&C, tx - 20, 200, 470, 380, 28, rgb(0x000020, 0.35f));
+    snprintf(buf, sizeof buf, "%d sides", n);
+    cv_text(&C, tx, 260, buf, 44, rgb(0xffffff, 1));
+    cv_circle(&C, tx + 14, 312, 10, rgb(0x6bdc6b, 1));
+    snprintf(buf, sizeof buf, "inside:   %.5f", in);
+    cv_text(&C, tx + 36, 324, buf, 36, rgb(0xb8f5b8, 1));
+    cv_circle(&C, tx + 14, 362, 10, rgb(0xff7bd5, 1));
+    snprintf(buf, sizeof buf, "outside: %.5f", out);
+    cv_text(&C, tx + 36, 374, buf, 36, rgb(0xffc0ea, 1));
+    cv_text(&C, tx, 440, "pi is trapped between them:", 28, rgb(0xc9d6ff, 1));
+    snprintf(buf, sizeof buf, "%.4f  <  pi  <  %.4f", in, out);
+    cv_text(&C, tx, 490, buf, 38, rgb(0xfff1a8, 1));
+    cv_text(&C, tx, 545, "More sides, tighter squeeze!", 28, rgb(0xc9d6ff, 1));
+    /* stage dots */
+    for (int i = 0; i < 5; i++) cv_circle(&C, tx + 10 + i * 34, 575 - 0, 8, i <= stage ? rgb(0xffd93d, 1) : rgb(0xffffff, 0.25f));
+}
+
+static void draw_letsgo(float t) {
+    float a = clampf(t * 1.5f, 0, 1);
+    float pulse = 1 + 0.04f * sinf(t * 4);
+    cv_text_center(&C, W / 2, 300, "Let's find the digits...", 80 * pulse, rgb(0xffffff, a));
+    cv_text_center(&C, W / 2, 420, "forever!", 110 * pulse, rgb(0xffd93d, a));
+    const char *s = "3141592653589793238462643383279502884197";
+    float x = W / 2 - 20 * 30;
+    for (int i = 0; i < 40; i++) { char ch[2] = { s[i], 0 }; float y = 540 + sinf(t * 3 + i * 0.5f) * 10; cv_text(&C, x + i * 30, y, ch, 44, dcol(s[i] - '0', a)); }
+}
+
+static void draw_intro(float it) {
+    int ph = 0; float st = it;
+    while (ph < 3 && st >= PH_END[ph]) { st -= PH_END[ph]; ph++; }
+    draw_background(it, ph >= 2);
+    if (ph == 0) {
+        float a = clampf(it * 1.2f, 0, 1);
+        cv_text_center(&C, W / 2, 250, "Pi Forever", 130, rgb(0xffffff, a));
+        /* big pi symbol drawn as coloured digits */
+        const char *s = "3.14159265358979";
+        float x = W / 2 - text_width(s, 70) / 2;
+        for (int i = 0; s[i]; i++) { char ch[2] = { s[i], 0 }; float y = 380 + sinf(it * 2.5f + i * 0.6f) * 8; cv_text(&C, x, y, ch, 70, s[i] == '.' ? rgb(0xffffff, a) : dcol(s[i] - '0', a)); x += text_width(ch, 70); }
+        float b = clampf((it - 2.0f) * 1.2f, 0, 1);
+        cv_text_center(&C, W / 2, 520, "How many times does a circle's diameter", 46, rgb(0xfff1a8, b));
+        cv_text_center(&C, W / 2, 575, "fit around its edge?", 46, rgb(0xfff1a8, b));
+    } else if (ph == 1) draw_wheel_scene(st + 0.0f);
+    else if (ph == 2) draw_polygon_scene(st);
+    else draw_letsgo(st);
+    cv_text_right(&C, W - 30, H - 24, "A  skip intro", 24, rgb(0xffffff, 0.55f));
+}
+
+/* ---------------------------------------------------------------- main views */
+static int dash_on = 1;
+static int view_mode = 0;   /* 0 digit trail spiral, 1 pi walk, 2 digit river */
+#define NTRAIL 48
+/* displayed digit index (fractional) so digits glide even when they arrive in bursts */
+static double shown = 0;
+
+static void draw_digit_str(float x, float y, int d, float size, float a, int center) {
+    char ch[2] = { (char)('0' + d), 0 };
+    col k = dcol(d, a);
+    if (center) { float w = text_width(ch, size); x -= w / 2; }
+    /* glow */
+    col g = dcol(d, a * 0.18f);
+    cv_text_center(&C, x + text_width(ch, size) / 2, y, ch, size * 1.04f, g);
+    cv_text(&C, x, y, ch, size, k);
+}
+
+static void trail_pos(float fi, float hx, float hy, float spread, float *x, float *y) {
+    /* a comet tail: older digits stream away to the upper left along a gentle curve, shrinking and fading */
+    float u = fi + 1.0f;
+    *x = hx - (150.0f + 62.0f * powf(u, 0.82f)) * spread;
+    *y = hy - 30.0f - 26.0f * u * spread + 34.0f * sinf(u * 0.23f) * spread;
+}
+static void draw_trail(const snap *s, float t) {
+    double head = shown;
+    long newest = (long)floor(head) - 1;
+    float frac = (float)(head - floor(head));
+    float hx = dash_on ? 760 : 900, hy = 400;
+    float spread = dash_on ? 0.9f : 1.0f;
+    float px = hx - 90, py = hy - 40;
+    for (int i = 1; i <= 26; i++) {
+        long idx = newest - i;
+        if (idx < 0) break;
+        float fi = i - 1 + frac;
+        float x, y; trail_pos(fi, hx, hy, spread, &x, &y);
+        cv_line(&C, px, py, x, y, 5, rgb(0xffffff, 0.20f * (1 - (float)i / 26) + 0.02f));
+        px = x; py = y;
+    }
+    for (int i = 26; i >= 1; i--) {
+        long idx = newest - i;
+        if (idx < 0) continue;
+        float fi = i - 1 + frac;
+        float x, y; trail_pos(fi, hx, hy, spread, &x, &y);
+        float size = 140.0f / (1.0f + fi * 0.11f);
+        float a = clampf(1.0f - fi / 27.0f, 0, 1);
+        a = 0.08f + 0.9f * a;
+        draw_digit_str(x, y + size * 0.36f, SNAP[idx], size, a, 1);
+    }
+    if (newest >= 0) {
+        int d = SNAP[newest];
+        float pop = 1.0f + 0.16f * (1 - frac) * (1 - frac);
+        float size = 290.0f * pop;
+        cv_glow(&C, hx, hy, size * 0.95f, dcol(d, 0.40f));
+        draw_digit_str(hx, hy + size * 0.36f, d, size, 1, 1);
+        char buf[64], num[32]; fmt_commas(num, (uint64_t)newest + 1);
+        snprintf(buf, sizeof buf, "digit %s", num);
+        cv_text_center(&C, hx, hy + 250, buf, 34, rgb(0xffffff, 0.9f));
+    }
+    cv_text(&C, 36, 64, "Pi Forever", 40, rgb(0xffffff, 0.85f));
+    (void)s; (void)t;
+}
+
+/* pi walk: turtle walks, turning by digit*36 degrees, coloured by digit */
+#define WALK_MAX 6000
+static float walk_x[WALK_MAX], walk_y[WALK_MAX];
+static int walk_n = 0;
+static void walk_build(uint64_t upto) {
+    if ((uint64_t)walk_n > upto) walk_n = 0;
+    if (walk_n == 0) { walk_x[0] = 0; walk_y[0] = 0; walk_n = 1; }
+    while ((uint64_t)walk_n <= upto && walk_n < WALK_MAX) {
+        int d = SNAP[walk_n - 1];
+        float ang = d * 3.14159265f / 5.0f + walk_n * 0.0f;
+        /* heading accumulates */
+        static float heading; if (walk_n == 1) heading = 0;
+        heading += d * 3.14159265f / 5.0f;
+        (void)ang;
+        walk_x[walk_n] = walk_x[walk_n - 1] + cosf(heading) * 10;
+        walk_y[walk_n] = walk_y[walk_n - 1] + sinf(heading) * 10;
+        walk_n++;
+    }
+}
+static void draw_walk(const snap *s, float t) {
+    uint64_t upto = (uint64_t)shown;
+    if (upto > WALK_MAX - 1) upto = WALK_MAX - 1;
+    walk_build(upto);
+    int n = walk_n;
+    if (n < 2) return;
+    /* fit the path into the left area */
+    float mnx = 1e9, mny = 1e9, mxx = -1e9, mxy = -1e9;
+    for (int i = 0; i < n; i++) { mnx = fminf(mnx, walk_x[i]); mxx = fmaxf(mxx, walk_x[i]); mny = fminf(mny, walk_y[i]); mxy = fmaxf(mxy, walk_y[i]); }
+    float bw = 860, bh = 560;
+    float sc = fminf(bw / fmaxf(mxx - mnx, 1), bh / fmaxf(mxy - mny, 1)); if (sc > 1.6f) sc = 1.6f;
+    float ox = 470 - (mnx + mxx) / 2 * sc, oy = 380 - (mny + mxy) / 2 * sc;
+    int start = n > 2500 ? n - 2500 : 0;
+    for (int i = start + 1; i < n; i++) {
+        int d = SNAP[i - 1];
+        float fade = 0.35f + 0.65f * (float)(i - start) / (n - start);
+        cv_line(&C, ox + walk_x[i-1] * sc, oy + walk_y[i-1] * sc, ox + walk_x[i] * sc, oy + walk_y[i] * sc, 5.0f, dcol(d, fade));
+    }
+    float hx = ox + walk_x[n-1] * sc, hy = oy + walk_y[n-1] * sc;
+    int d = SNAP[n - 2 >= 0 ? n - 2 : 0];
+    cv_glow(&C, hx, hy, 50, dcol(d, 0.5f));
+    cv_circle(&C, hx, hy, 26, rgb(0xffffff, 0.95f));
+    draw_digit_str(hx, hy + 16, d, 44, 1, 1);
+    cv_text_center(&C, 470, 80, "The pi walk: each digit turns the turtle", 36, rgb(0xffffff, 0.9f));
+    (void)s; (void)t;
+}
+
+static void draw_river(const snap *s, float t) {
+    /* big digits flowing in from the right, newest large in the middle */
+    double head = shown;
+    long newest = (long)floor(head) - 1;
+    float frac = (float)(head - floor(head));
+    float cx = 640, cy = 420;
+    for (int i = -6; i <= 14; i++) {
+        long idx = newest - i;
+        if (idx < 0 || (uint64_t)idx >= s->n) continue;
+        float fi = i + frac;
+        float x = cx - fi * 78;
+        if (x < -80 || x > W + 80) continue;
+        float size = i == 0 ? 260 : 110 / (1 + fabsf(fi) * 0.05f);
+        float a = i == 0 ? 1 : clampf(1 - fabsf(fi) / 12.0f, 0.15f, 0.85f);
+        float y = cy + (i == 0 ? 0 : 40);
+        if (i == 0) cv_glow(&C, x, y - 80, 240, dcol(SNAP[idx], 0.35f));
+        draw_digit_str(x, y, SNAP[idx], size, a, 1);
+    }
+    cv_line(&C, 60, cy + 70, W - 60, cy + 70, 3, rgb(0xffffff, 0.2f));
+    (void)t;
+}
+
+/* ---------------------------------------------------------------- dashboard */
+static void cpu_sample(float *total_pct, float *proc_pct, int cores[4], float core_pct[4]);
+static void draw_dashboard(const snap *s, float t, int power) {
+    float x = 960, y = 20, w = 305, h = 680;
+    cv_rrect(&C, x, y, w, h, 26, rgb(0x05061a, 0.62f));
+    cv_rrect_line(&C, x, y, w, h, 26, 2, rgb(0xffffff, 0.18f));
+    char buf[96], num[40];
+    cv_text(&C, x + 22, y + 46, "Dashboard", 34, rgb(0xffffff, 0.95f));
+    float yy = y + 92;
+    cv_text(&C, x + 22, yy, "Digits found", 22, rgb(0xaebcff, 1));
+    fmt_commas(num, s->n); cv_text_right(&C, x + w - 22, yy + 36, num, 42, rgb(0xfff1a8, 1));
+    yy += 78;
+    cv_text(&C, x + 22, yy, "Digits per second", 22, rgb(0xaebcff, 1));
+    snprintf(buf, sizeof buf, s->dps >= 100 ? "%.0f" : "%.1f", s->dps); cv_text_right(&C, x + w - 22, yy + 34, buf, 38, rgb(0x6bdc6b, 1));
+    yy += 70;
+    cv_text(&C, x + 22, yy, "Time running", 22, rgb(0xaebcff, 1));
+    fmt_time(buf, s->elapsed); cv_text_right(&C, x + w - 22, yy + 32, buf, 34, rgb(0xffffff, 1));
+    yy += 62;
+    cv_text(&C, x + 22, yy, "How often each digit appears", 22, rgb(0xaebcff, 1));
+    /* bar chart */
+    float bx = x + 22, bw = w - 44, by = yy + 16, bh = 110;
+    uint64_t mx = 1; for (int d = 0; d < 10; d++) if (s->count[d] > mx) mx = s->count[d];
+    float expect = s->n / 10.0f;
+    for (int d = 0; d < 10; d++) {
+        float bwid = bw / 10 - 5;
+        float hgt = bh * (float)s->count[d] / (mx * 1.08f);
+        cv_rrect(&C, bx + d * (bw / 10) + 2, by + bh - hgt, bwid, hgt, 4, dcol(d, 0.95f));
+        char ch[2] = { (char)('0' + d), 0 };
+        cv_text_center(&C, bx + d * (bw / 10) + 2 + bwid / 2, by + bh + 22, ch, 20, rgb(0xffffff, 0.8f));
+    }
+    if (s->n > 50) { float ey = by + bh - bh * expect / (mx * 1.08f); cv_line(&C, bx, ey, bx + bw, ey, 2, rgb(0xffffff, 0.6f)); }
+    yy += 170;
+    cv_text(&C, x + 22, yy, "Longest run of repeats", 22, rgb(0xaebcff, 1));
+    if (s->best_run > 0) {
+        char run[16]; for (int i = 0; i < s->best_run && i < 12; i++) run[i] = (char)('0' + s->best_digit); run[s->best_run < 12 ? s->best_run : 12] = 0;
+        cv_text(&C, x + 22, yy + 34, run, 32, dcol(s->best_digit, 1));
+        fmt_commas(num, s->best_pos); snprintf(buf, sizeof buf, "at %s", num); cv_text_right(&C, x + w - 22, yy + 32, buf, 24, rgb(0xffffff, 0.8f));
+    }
+    yy += 66;
+    /* power + cores */
+    cv_text(&C, x + 22, yy, "Power", 22, rgb(0xaebcff, 1));
+    for (int i = 0; i < 4; i++) {
+        float px = x + 110 + i * 44;
+        cv_rrect(&C, px, yy - 20, 36, 24, 6, i < power ? rgb(0xffd93d, 0.95f) : rgb(0xffffff, 0.15f));
+    }
+    yy += 34;
+    float tot, proc; float cp[4]; int cc[4];
+    cpu_sample(&tot, &proc, cc, cp);
+    for (int i = 0; i < 4; i++) {
+        float px = x + 22 + i * 68;
+        cv_rrect(&C, px, yy, 56, 14, 5, rgb(0xffffff, 0.12f));
+        cv_rrect(&C, px, yy, 56 * clampf(cp[i] / 100, 0, 1), 14, 5, rgb(0x4aa8ff, 0.95f));
+        snprintf(buf, sizeof buf, "core %d", i + 1); cv_text_center(&C, px + 28, yy + 34, buf, 16, rgb(0xffffff, 0.7f));
+    }
+    yy += 62;
+    cv_text(&C, x + 22, yy, "Memory used", 22, rgb(0xaebcff, 1));
+    snprintf(buf, sizeof buf, "%.1f MB", s->mem / 1048576.0); cv_text_right(&C, x + w - 22, yy, buf, 26, rgb(0xffffff, 1));
+    yy += 30;
+    snprintf(buf, sizeof buf, "App CPU %.0f%%", proc); cv_text(&C, x + 22, yy, buf, 22, rgb(0xffffff, 0.85f));
+    (void)t;
+}
+
+/* CPU usage from /proc/stat and /proc/self/stat */
+static long long cpu_prev_idle[5], cpu_prev_tot[5];
+static long long proc_prev; static double proc_prev_t;
+static long long read_self_ticks(void) {
+    FILE *f = fopen("/proc/self/stat", "r"); if (!f) return 0;
+    char buf[1024]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
+    char *p = strrchr(buf, ')'); if (!p) return 0;
+    long long v[20]; int k = 0; p += 2;
+    char *tok = strtok(p, " ");
+    int idx = 2;
+    while (tok && k < 15) { if (idx == 13 || idx == 14) v[k++] = atoll(tok); tok = strtok(0, " "); idx++; }
+    return v[0] + v[1];
+}
+static double cpu_last_t;
+static float cpu_core[4], cpu_proc, cpu_tot;
+static void cpu_sample(float *total_pct, float *proc_pct, int cores[4], float core_pct[4]) {
+    double t = now_s();
+    if (t - cpu_last_t > 0.5) {
+        cpu_last_t = t;
+        FILE *f = fopen("/proc/stat", "r");
+        if (f) {
+            char line[256]; int ci = 0;
+            while (fgets(line, sizeof line, f)) {
+                if (strncmp(line, "cpu", 3)) break;
+                long long u, n, sy, id, io, ir, si, st;
+                char name[8];
+                if (sscanf(line, "%s %lld %lld %lld %lld %lld %lld %lld %lld", name, &u, &n, &sy, &id, &io, &ir, &si, &st) < 5) continue;
+                int k = name[3] ? atoi(name + 3) + 1 : 0;
+                if (k > 4) continue;
+                long long idle = id + io, tot = u + n + sy + id + io + ir + si + st;
+                long long di = idle - cpu_prev_idle[k], dt = tot - cpu_prev_tot[k];
+                float pct = dt > 0 ? 100.0f * (dt - di) / dt : 0;
+                if (k == 0) cpu_tot = pct; else cpu_core[k - 1] = pct;
+                cpu_prev_idle[k] = idle; cpu_prev_tot[k] = tot;
+                ci++;
+            }
+            fclose(f);
+        }
+        long long pt = read_self_ticks();
+        if (proc_prev_t > 0) cpu_proc = (float)((pt - proc_prev) / (double)sysconf(_SC_CLK_TCK) / (t - proc_prev_t) * 100.0);
+        proc_prev = pt; proc_prev_t = t;
+    }
+    *total_pct = cpu_tot; *proc_pct = cpu_proc;
+    for (int i = 0; i < 4; i++) { core_pct[i] = cpu_core[i]; cores[i] = i; }
+}
+
+/* ---------------------------------------------------------------- settings / power */
+static int settings_on = 0;
+static int power = 1;          /* 1..4 */
+static int mem_cap_idx = 0;    /* 0 = no cap */
+static const size_t MEM_CAPS[4] = { 0, 64u << 20, 256u << 20, 1024u << 20 };
+static int settings_row = 0;
+static void draw_settings(void) {
+    float x = 150, y = 150, w = 680, h = 420;
+    cv_rrect(&C, x, y, w, h, 30, rgb(0x05061a, 0.96f));
+    cv_rrect_line(&C, x, y, w, h, 30, 3, rgb(0xffd93d, 0.6f));
+    cv_text_center(&C, x + w / 2, y + 64, "Power", 52, rgb(0xffffff, 1));
+    cv_text_center(&C, x + w / 2, y + 104, "How many helpers work out the digits?", 26, rgb(0xaebcff, 1));
+    const char *rows[2] = { "Helpers (cores)", "Memory limit" };
+    for (int r = 0; r < 2; r++) {
+        float ry = y + 170 + r * 100;
+        if (settings_row == r) cv_rrect(&C, x + 24, ry - 44, w - 48, 80, 18, rgb(0xffffff, 0.10f));
+        cv_text(&C, x + 50, ry, rows[r], 32, rgb(0xffffff, 0.95f));
+        if (r == 0) {
+            for (int i = 0; i < 4; i++) cv_rrect(&C, x + 380 + i * 60, ry - 30, 48, 40, 10, i < power ? rgb(0xffd93d, 1) : rgb(0xffffff, 0.15f));
+        } else {
+            char buf[32];
+            if (mem_cap_idx == 0) snprintf(buf, sizeof buf, "no limit"); else snprintf(buf, sizeof buf, "%zu MB", MEM_CAPS[mem_cap_idx] >> 20);
+            cv_text_right(&C, x + w - 60, ry, buf, 32, rgb(0x6bdc6b, 1));
+        }
+    }
+    cv_text_center(&C, x + w / 2, y + h - 30, "D-pad  change      X  close", 24, rgb(0xffffff, 0.7f));
+}
+
+/* ---------------------------------------------------------------- milestones */
+static char mile_text[160]; static float mile_t;
+static uint64_t mile_checked;
+static void milestone(const char *fmt, ...) { (void)fmt; }
+#include <stdarg.h>
+static void mile_set(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(mile_text, sizeof mile_text, fmt, ap); va_end(ap); mile_t = 6.0f; }
+static int find_seq(const snap *s, const char *seq, uint64_t from) {
+    size_t L = strlen(seq);
+    for (uint64_t i = from; i + L <= s->n; i++) { if (!memcmp(SNAP + i, seq, L)) return (int)(i + 1); }
+    return -1;
+}
+static uint64_t mile_next_pow = 100;
+static int found_feynman, found_archie, found_holly;
+static void check_milestones(const snap *s) {
+    if (s->n >= mile_next_pow) {
+        char num[32]; fmt_commas(num, mile_next_pow);
+        if (mile_next_pow == 100) mile_set("100 digits! More than a whole page of a book!");
+        else mile_set("%s digits! Wow!", num);
+        mile_next_pow *= 10;
+    }
+    if (!found_feynman && s->n >= 768) { found_feynman = 1; mile_set("The Feynman point: six 9s in a row at digit 762!"); }
+    if (!found_archie && s->n > 1) { int p = find_seq(s, "1202", 1); if (p > 0) { found_archie = 1; mile_set("Found 1202 at digit %d: Archie's birthday, 12 February!", p); } }
+    if (!found_holly && s->n > 1) { int p = find_seq(s, "0204", 1); if (p > 0) { found_holly = 1; mile_set("Found 0204 at digit %d: Holly's birthday, 2 April!", p); } }
+    mile_checked = s->n;
+}
+static void draw_milestone(float dt) {
+    if (mile_t <= 0) return;
+    mile_t -= dt;
+    float a = clampf(mile_t, 0, 1) * clampf((6.0f - mile_t) * 3, 0, 1);
+    float w = text_width(mile_text, 34) + 80;
+    cv_rrect(&C, W / 2 - w / 2 - 150, 620, w, 64, 30, rgb(0x05061a, 0.7f * a));
+    cv_text_center(&C, W / 2 - 150, 663, mile_text, 34, rgb(0xfff1a8, a));
+}
+
+/* ---------------------------------------------------------------- controls hint */
+static float hint_t = 12;
+static void draw_hints(float dt) {
+    if (hint_t <= 0) return;
+    hint_t -= dt;
+    float a = clampf(hint_t, 0, 1) * 0.85f;
+    cv_text(&C, 30, H - 24, "LB/RB  change view     Y  dashboard     X  power     Start  mute     Back  quit", 22, rgb(0xffffff, a));
+}
+
+/* ---------------------------------------------------------------- GL present */
+static GLuint prog, tex, vao, hfbo, htex;
+static void gl_setup(void) {
+    const char *vs[] = { "#version 310 es\nout vec2 uv;\nvoid main(){ vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); uv = vec2(p.x, 1.0 - p.y); gl_Position = vec4(p * 2.0 - 1.0, 0, 1); }\n", 0 };
+    const char *fs[] = { "#version 310 es\nprecision mediump float;\nin vec2 uv; out vec4 o; uniform sampler2D t;\nvoid main(){ o = vec4(texture(t, uv).rgb, 1); }\n", 0 };
+    prog = mgs_gl_program("blit", vs, fs);
+    glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+    glGenVertexArrays(1, &vao);
+    /* surfaceless contexts have no default framebuffer: draw into our own */
+    glGenTextures(1, &htex); glBindTexture(GL_TEXTURE_2D, htex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+    glGenFramebuffers(1, &hfbo); glBindFramebuffer(GL_FRAMEBUFFER, hfbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, htex, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+static void gl_present(mgs_gl *g) {
+    glBindFramebuffer(GL_FRAMEBUFFER, g->headless ? hfbo : mgs_gl_target(g));
+    int dw = g->headless ? W : g->w, dh = g->headless ? H : g->h;
+    glViewport(0, 0, dw, dh);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, C.p);
+    glUseProgram(prog); glBindVertexArray(vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+static int save_ppm(mgs_gl *g, const char *path) {
+    glBindFramebuffer(GL_FRAMEBUFFER, g->headless ? hfbo : mgs_gl_target(g));
+    uint8_t *rgba = malloc((size_t)W * H * 4);
+    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    FILE *f = fopen(path, "wb"); if (!f) { perror(path); return -1; }
+    fprintf(f, "P6\n%d %d\n255\n", W, H);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) fwrite(rgba + ((size_t)(H - 1 - y) * W + x) * 4, 1, 3, f);
+    free(rgba);
+    fclose(f); return 0;
+}
+
+int main(int argc, char **argv) {
+    int headless = 0, shot_frame = 90; double seconds = 0; const char *shot = 0;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : 0;
+        if (!strcmp(a, "--headless")) headless = 1;
+        else if (!strcmp(a, "--seconds") && v) { seconds = atof(v); i++; }
+        else if (!strcmp(a, "--shot") && v) { shot = v; i++; }
+        else if (!strcmp(a, "--shot-frame") && v) { shot_frame = atoi(v); i++; }
+    }
+    signal(SIGINT, on_quit); signal(SIGTERM, on_quit); signal(SIGHUP, on_quit);
+    setvbuf(stdout, 0, _IOLBF, 0);
+    C.w = W; C.h = H; C.p = malloc((size_t)W * H * 4);
+    stars_init();
+    mgs_gl_set_default_res(W, H);
+    mgs_gl g;
+    if (mgs_gl_open(&g, headless, H)) return 1;
+    gl_setup();
+    mgs_input in; memset(&in, 0, sizeof in);
+    if (!headless) mgs_input_init(&in);
+    gen_start(&G);
+    printf("pi-forever: ready. A skip intro, LB/RB view, Y dashboard, X power, Start mute, Back/Guide quit\n");
+
+    const double DT = 1.0 / 60.0;
+    double intro_t = 0; int intro = 1;
+    if (getenv("PF_SKIP")) { intro = 0; }
+    if (getenv("PF_VIEW")) view_mode = atoi(getenv("PF_VIEW"));
+    if (getenv("PF_SETTINGS")) settings_on = 1;
+    if (getenv("PF_DASH")) dash_on = atoi(getenv("PF_DASH"));
+    double start = now_s(), prev = start, acc = 0, stat_t = start;
+    long frame = 0, sframes = 0, glerr = 0;
+    float sim_t = 0;
+    int shot_list = getenv("PF_SHOTS") != 0;
+    while (!g_quit && !in.quit) {
+        double now = now_s();
+        if (headless) acc += DT; else { double d = now - prev; acc += d > 0.25 ? 0.25 : d; }
+        prev = now;
+        if (!headless) mgs_input_poll(&in, now);
+        while (acc >= DT) {
+            if (in.pressed & (MGS_BACK | MGS_GUIDE)) g_quit = 1;
+            if (in.pressed & MGS_START) mgs_audio_toggle_mute();
+            if (intro && (in.pressed & MGS_A)) intro = 0;
+            if (!intro) {
+                if (in.pressed & MGS_RB) view_mode = (view_mode + 1) % 3;
+                if (in.pressed & MGS_LB) view_mode = (view_mode + 2) % 3;
+                if (in.pressed & MGS_Y) dash_on = !dash_on;
+                if (in.pressed & MGS_X) settings_on = !settings_on;
+                if (settings_on) {
+                    if (in.pressed & MGS_UP) settings_row = 0;
+                    if (in.pressed & MGS_DOWN) settings_row = 1;
+                    if (in.pressed & MGS_RIGHT) { if (settings_row == 0 && power < 4) power++; if (settings_row == 1) mem_cap_idx = (mem_cap_idx + 1) % 4; }
+                    if (in.pressed & MGS_LEFT) { if (settings_row == 0 && power > 1) power--; if (settings_row == 1) mem_cap_idx = (mem_cap_idx + 3) % 4; }
+                    G.mem_cap = MEM_CAPS[mem_cap_idx];
+                }
+            }
+            in.pressed = 0;
+            if (intro) { intro_t += DT; if (intro_t >= PH_END[0] + PH_END[1] + PH_END[2] + PH_END[3]) intro = 0; }
+            sim_t += DT;
+            acc -= DT;
+        }
+        snap s; take_snap(&s);
+        /* glide the shown digit count toward the real count */
+        double target = (double)s.n;
+        if (shown < target) { double gap = target - shown; shown += fmax(gap * 0.08, 0.02) ; if (shown > target) shown = target; }
+        if (!intro) check_milestones(&s);
+        if (intro) draw_intro((float)intro_t);
+        else {
+            draw_background(sim_t, 0);
+            if (view_mode == 0) draw_trail(&s, sim_t);
+            else if (view_mode == 1) draw_walk(&s, sim_t);
+            else draw_river(&s, sim_t);
+            if (dash_on) draw_dashboard(&s, sim_t, power);
+            draw_milestone((float)DT);
+            draw_hints((float)DT);
+            if (settings_on) draw_settings();
+            if (s.n == 0) cv_text_center(&C, 480, 380, "Warming up...", 48, rgb(0xffffff, 0.8f));
+        }
+        gl_present(&g);
+        if (shot) {
+            size_t len = strlen(shot); int ppm = len > 4 && !strcmp(shot + len - 4, ".ppm");
+            if (ppm && frame == shot_frame) { if (save_ppm(&g, shot) == 0) printf("screenshot: %s (frame %ld)\n", shot, frame); if (seconds <= 0) g_quit = 1; }
+            if (!ppm && shot_list) { char p[512]; snprintf(p, sizeof p, "%s/frame_%05ld.ppm", shot, frame); save_ppm(&g, p); }
+        }
+        if (!headless) mgs_gl_swap(&g);
+        mgs_gl_tick();
+        for (GLenum e; (e = glGetError()) != GL_NO_ERROR;) { if (glerr < 5) fprintf(stderr, "pi-forever: GL error 0x%x\n", e); glerr++; }
+        frame++; sframes++;
+        double t = now_s();
+        if (t - stat_t >= 2.0) {
+            printf("pi-forever: %.1f fps, %llu digits, %.1f digits/s, %.2f MB, intro %d view %d\n", sframes / (t - stat_t), (unsigned long long)s.n, s.dps, s.mem / 1048576.0, intro, view_mode);
+            stat_t = t; sframes = 0;
+        }
+        double elapsed = headless ? frame * DT : t - start;
+        if (seconds > 0 && elapsed >= seconds) break;
+    }
+    double wall = now_s() - start;
+    printf("pi-forever: %ld frames in %.1f s (%.1f fps), %ld GL errors, %llu digits\n", frame, wall, frame / wall, glerr, (unsigned long long)G.n);
+    gen_stop(&G);
+    if (!headless) mgs_input_close(&in);
+    mgs_gl_close(&g);
+    return 0;
+}
