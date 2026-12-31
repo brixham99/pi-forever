@@ -236,6 +236,18 @@ void mgs_input_poll(mgs_input *in, double now) {
         if (K(KEY_Y)) held |= MGS_Y;
     }
 #undef K
+    /* D-pad hats and the left stick report axes, not button presses.
+       Turn a new direction into a press so menus can move. */
+    if (in->ly > 0.55f) held |= MGS_UP;
+    if (in->ly < -0.55f) held |= MGS_DOWN;
+    if (in->lx < -0.55f) held |= MGS_LEFT;
+    if (in->lx > 0.55f) held |= MGS_RIGHT;
+    {
+        static unsigned prev_dir;
+        unsigned dirs = held & (MGS_UP | MGS_DOWN | MGS_LEFT | MGS_RIGHT);
+        in->pressed |= dirs & ~prev_dir;
+        prev_dir = dirs;
+    }
     in->held = held;
     in->quit_block &= held;             /* released buttons may quit on the next press */
     unsigned q = held & ~in->quit_block;
