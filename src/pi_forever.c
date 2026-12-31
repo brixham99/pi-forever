@@ -225,12 +225,182 @@ static void draw_intro(float it) {
     cv_text_right(&C, W - 30, H - 24, "A  skip intro", 24, rgb(0xffffff, 0.55f));
 }
 
+
 /* ---------------------------------------------------------------- main views */
 static int dash_on = 1;
+static int subject = 0; /* 0 menu, 1 pi, 2 golden ratio */
+static int menu_enabled = 1;
+static int waiting_start = 0;
+static int gen_started = 0;
+static int menu_sel = 0;
 static int view_mode = 0;   /* 0 digit trail spiral, 1 pi walk, 2 digit river */
 #define NTRAIL 48
 /* displayed digit index (fractional) so digits glide even when they arrive in bursts */
 static double shown = 0;
+
+
+/* ---------------------------------------------------------------- menu and golden ratio */
+static void draw_menu(float t) {
+    draw_background(t, 0);
+    cv_text_center(&C, W / 2, 110, "Choose a number to explore", 56, rgb(0xffffff, 1));
+    const char *names[2] = { "Pi Forever", "Golden ratio & Fibonacci" };
+    const char *subs[2] = { "How many diameters fit around a circle?", "Rabbits, sunflowers, and a special spiral" };
+    for (int i = 0; i < 2; i++) {
+        float y = 210 + i * 190;
+        col bg = menu_sel == i ? rgb(0xffd93d, 0.22f) : rgb(0x05061a, 0.55f);
+        cv_rrect(&C, 220, y, 840, 150, 28, bg);
+        cv_rrect_line(&C, 220, y, 840, 150, 28, menu_sel == i ? 4 : 2, menu_sel == i ? rgb(0xffd93d, 1) : rgb(0xffffff, 0.2f));
+        cv_text_center(&C, W / 2, y + 68, names[i], 48, rgb(0xffffff, 1));
+        cv_text_center(&C, W / 2, y + 112, subs[i], 26, rgb(0xc9d6ff, 0.9f));
+    }
+    cv_text_center(&C, W / 2, 660, "Up/Down  choose      A  start      Back  quit", 24, rgb(0xffffff, 0.75f));
+}
+
+static void draw_bunny(float x, float y, float s, float a) {
+    col fur = rgb(0xf4efe6, a), ear = rgb(0xffb6c8, a), eye = rgb(0x1a1a2e, a);
+    cv_circle(&C, x - 10 * s, y - 28 * s, 8 * s, fur);
+    cv_circle(&C, x + 10 * s, y - 28 * s, 8 * s, fur);
+    cv_circle(&C, x - 10 * s, y - 30 * s, 4 * s, ear);
+    cv_circle(&C, x + 10 * s, y - 30 * s, 4 * s, ear);
+    cv_circle(&C, x, y, 22 * s, fur);
+    cv_circle(&C, x - 7 * s, y - 4 * s, 2.4f * s, eye);
+    cv_circle(&C, x + 7 * s, y - 4 * s, 2.4f * s, eye);
+    cv_circle(&C, x, y + 4 * s, 2.2f * s, rgb(0xff8fa0, a));
+}
+
+static void draw_golden_intro(float it) {
+    draw_background(it, 0);
+    float a = clampf(it * 1.1f, 0, 1);
+    cv_text_center(&C, W / 2, 70, "Golden ratio & Fibonacci", 58, rgb(0xffffff, a));
+    cv_text_center(&C, W / 2, 120, "A rabbit story: each month, grown-up pairs have a new pair", 28, rgb(0xfff1a8, a));
+    /* months of rabbit pairs: 1, 1, 2, 3, 5, 8 */
+    const int pairs[] = { 1, 1, 2, 3, 5, 8 };
+    int months = 1 + (int)clampf((it - 1.5f) * 0.7f, 0, 5);
+    for (int m = 0; m < months; m++) {
+        float x = 120 + m * 190;
+        cv_text_center(&C, x, 175, m == 0 ? "month 1" : "", 20, rgb(0xc9d6ff, 0));
+        char lab[32]; snprintf(lab, sizeof lab, "month %d", m + 1);
+        cv_text_center(&C, x, 168, lab, 22, rgb(0xc9d6ff, a));
+        int n = pairs[m];
+        for (int k = 0; k < n; k++) {
+            float bx = x + ((k % 4) - (n < 4 ? (n - 1) / 2.0f : 1.5f)) * 36;
+            float by = 230 + (k / 4) * 42;
+            draw_bunny(bx, by, 0.72f, a);
+        }
+        char cnt[16]; snprintf(cnt, sizeof cnt, "%d", n);
+        cv_text_center(&C, x, 330, cnt, 36, rgb(0xffd93d, a));
+    }
+    float b = clampf((it - 9.0f) * 0.7f, 0, 1);
+    cv_text_center(&C, W / 2, 400, "1, 1, 2, 3, 5, 8, 13, 21, ...   each number adds the two before it", 28, rgb(0xffffff, b));
+    float c = clampf((it - 12.0f) * 0.7f, 0, 1);
+    /* golden split */
+    float x0 = 220, x1 = 1060, y = 490;
+    float cut = x0 + (x1 - x0) * 0.618034f;
+    cv_line(&C, x0, y, cut, y, 10, rgb(0xffd93d, c));
+    cv_line(&C, cut, y, x1, y, 10, rgb(0xff7bd5, c));
+    cv_circle(&C, cut, y, 9, rgb(0xffffff, c));
+    cv_text_center(&C, (x0 + cut) / 2, y - 22, "long part", 24, rgb(0xffd93d, c));
+    cv_text_center(&C, (cut + x1) / 2, y - 22, "short part", 24, rgb(0xff7bd5, c));
+    cv_text_center(&C, W / 2, 545, "The whole line is to the long part as the long part is to the short part.", 26, rgb(0xfff1a8, c));
+    float d = clampf((it - 15.0f) * 0.7f, 0, 1);
+    cv_text_center(&C, W / 2, 610, "Divide neighbouring Fibonacci numbers and you get closer to 1.6180339887...", 28, rgb(0xffffff, d));
+    cv_text_right(&C, W - 30, H - 24, "A  skip intro", 24, rgb(0xffffff, 0.55f));
+}
+
+static void draw_golden_spiral(const snap *s, float t) {
+    draw_background(t, 0);
+    static const int fib[] = {1,1,2,3,5,8,13};
+    static const float rx[] = {0,1,0,-3,-3,2,-3};
+    static const float ry[] = {0,0,1,0,-5,-5,3};
+    int nshow = 4 + (int)(shown / 12.0);
+    if (nshow > 7) nshow = 7;
+    float minx=0, miny=0, maxx=2, maxy=2;
+    for (int i = 0; i < nshow; i++) {
+        if (rx[i] < minx) minx = rx[i];
+        if (ry[i] < miny) miny = ry[i];
+        if (rx[i] + fib[i] > maxx) maxx = rx[i] + fib[i];
+        if (ry[i] + fib[i] > maxy) maxy = ry[i] + fib[i];
+    }
+    float bw = dash_on ? 760 : 1040, bh = 460;
+    float sc = fminf(bw / (maxx - minx), bh / (maxy - miny));
+    float cx = dash_on ? 450 : 640;
+    float ox = cx - (minx + maxx) * 0.5f * sc;
+    float oy = 400 - (miny + maxy) * 0.5f * sc;
+    for (int i = 0; i < nshow; i++) {
+        float px = ox + rx[i] * sc, py = oy + ry[i] * sc, sz = fib[i] * sc;
+        cv_rect(&C, px, py, sz, sz, dcol(fib[i] % 10, 0.30f));
+        cv_rrect_line(&C, px, py, sz, sz, 1, 2, rgb(0xffffff, 0.75f));
+        char lab[8]; snprintf(lab, sizeof lab, "%d", fib[i]);
+        if (sz > 24) cv_text_center(&C, px + sz * 0.5f, py + sz * 0.55f, lab, sz > 70 ? 32 : 18, rgb(0xffffff, 0.95f));
+    }
+    /* quarter-circle arcs, one per square, forming the spiral */
+    for (int i = 0; i < nshow; i++) {
+        float px = ox + rx[i] * sc, py = oy + ry[i] * sc, sz = fib[i] * sc;
+        float acx, acy, a0, a1;
+        if (i == 0) { acx = px + sz; acy = py + sz; a0 = 3.14159265f; a1 = 4.71238898f; }
+        else if (i == 1) { acx = px; acy = py + sz; a0 = 4.71238898f; a1 = 6.2831853f; }
+        else if (i == 2) { acx = px; acy = py; a0 = 0; a1 = 1.5707963f; }
+        else if (i == 3) { acx = px + sz; acy = py; a0 = 1.5707963f; a1 = 3.14159265f; }
+        else if (i == 4) { acx = px + sz; acy = py + sz; a0 = 3.14159265f; a1 = 4.71238898f; }
+        else if (i == 5) { acx = px; acy = py + sz; a0 = 4.71238898f; a1 = 6.2831853f; }
+        else { acx = px; acy = py; a0 = 0; a1 = 1.5707963f; }
+        cv_arc(&C, acx, acy, sz, fmaxf(3.0f, sz * 0.035f), a0, a1, rgb(0xffe08a, 0.95f));
+    }
+    cv_text_center(&C, cx, 128, "Fibonacci squares and the golden spiral", 34, rgb(0xffffff, 0.95f));
+    cv_text_center(&C, cx, 164, "each square's side is the next Fibonacci number", 22, rgb(0xc9d6ff, 0.85f));
+    (void)s; (void)t;
+}
+
+static void draw_sunflower(const snap *s, float t) {
+    draw_background(t, 0);
+    float cx = dash_on ? 450 : 640, cy = 390;
+    int seeds = 80 + (int)shown * 2;
+    if (seeds > 700) seeds = 700;
+    if (seeds > (int)s->n * 3 + 40) seeds = (int)s->n * 3 + 40;
+    const float ga = 2.39996323f; /* golden angle, about 137.5 degrees */
+    float scale = dash_on ? 11.5f : 13.5f;
+    for (int i = 0; i < seeds; i++) {
+        float r = scale * sqrtf((float)i + 0.5f);
+        float ang = i * ga + t * 0.05f;
+        float x = cx + cosf(ang) * r;
+        float y = cy + sinf(ang) * r;
+        float sz = 4.5f + 2.5f * (float)i / (float)seeds;
+        int d = s->n ? SNAP[i % (int)s->n] : 0;
+        cv_circle(&C, x, y, sz, dcol(d, 0.9f));
+    }
+    cv_text_center(&C, cx, 70, "Sunflower seeds follow the golden angle", 36, rgb(0xffffff, 0.95f));
+    cv_text_center(&C, cx, 108, "each new seed turns about 137.5 degrees from the one before", 22, rgb(0xc9d6ff, 0.85f));
+}
+
+static void draw_ratios(const snap *s, float t) {
+    draw_background(t, 0);
+    float cx = dash_on ? 460 : 640;
+    cv_text_center(&C, cx, 70, "Neighbouring Fibonacci numbers get closer to phi", 34, rgb(0xffffff, 0.95f));
+    cv_text_center(&C, cx, 108, "phi = 1.6180339887...", 26, rgb(0xfff1a8, 0.95f));
+    /* compute ratios with doubles while safe, then long double-ish via repeated */
+    unsigned long long a = 1, b = 1;
+    int rows = 2 + (int)(shown / 6.0);
+    if (rows > 12) rows = 12;
+    float left = dash_on ? 80 : 180;
+    cv_text(&C, left, 160, "terms", 22, rgb(0xaebcff, 1));
+    cv_text(&C, left + 280, 160, "ratio", 22, rgb(0xaebcff, 1));
+    cv_text(&C, left + 560, 160, "how close to phi", 22, rgb(0xaebcff, 1));
+    for (int i = 0; i < rows; i++) {
+        unsigned long long na = b, nb = a + b;
+        a = na; b = nb;
+        double ratio = (double)b / (double)a;
+        double err = fabs(ratio - 1.618033988749895);
+        float y = 200 + i * 38;
+        char buf[96];
+        snprintf(buf, sizeof buf, "%llu / %llu", b, a);
+        cv_text(&C, left, y, buf, 26, rgb(0xffffff, 0.95f));
+        snprintf(buf, sizeof buf, "%.8f", ratio);
+        cv_text(&C, left + 280, y, buf, 26, dcol(i % 10, 1));
+        snprintf(buf, sizeof buf, "%.8f", err);
+        cv_text(&C, left + 560, y, buf, 26, rgb(0xc9d6ff, 0.95f));
+    }
+    (void)s; (void)t;
+}
 
 static void draw_digit_str(float x, float y, int d, float size, float a, int center) {
     char ch[2] = { (char)('0' + d), 0 };
@@ -260,49 +430,40 @@ static void trail_curve(float L, float hx, float hy, float spread, float *x, flo
 }
 static float trail_size(float fi) { return 124.0f / (1.0f + fi * 0.085f); }
 static void draw_trail(const snap *s, float t) {
+    /* 3D perspective spiral: newest digit big at the front, older digits swirl outward and recede. */
+    draw_background(t, 0);
     double head = shown;
     long newest = (long)floor(head) - 1;
     float frac = (float)(head - floor(head));
-    float hx = dash_on ? 760 : 900, hy = 400;
-    float spread = dash_on ? 0.9f : 1.0f;
-    enum { NT = 22 };
-    float ux[NT + 1], uy[NT + 1];
-    float L = 0;
-    for (int i = 1; i <= NT; i++) {
-        float fi = i - 1 + frac, fp = i - 2 + frac;
-        float gap;
-        if (i == 1) gap = 0.34f * 290.0f + 0.36f * trail_size(fi) + 34.0f + 40.0f * frac;
-        else gap = 0.36f * (trail_size(fi) + trail_size(fp)) + 12.0f;
-        L += gap;
-        trail_curve(L - 40.0f * frac * (i >= 1), hx, hy, spread, &ux[i], &uy[i]);
-    }
-    for (int i = 2; i <= NT; i++) {
-        if (newest - i < 0) break;
-        cv_line(&C, ux[i-1], uy[i-1], ux[i], uy[i], 5, rgb(0xffffff, 0.20f * (1 - (float)i / NT) + 0.02f));
-    }
-    if (newest >= 1) cv_line(&C, hx - 80, hy - 30, ux[1], uy[1], 5, rgb(0xffffff, 0.2f));
-    for (int i = NT; i >= 1; i--) {
+    float cx = dash_on ? 470 : 640, cy = 390;
+    enum { NT = 36 };
+    for (int i = NT; i >= 0; i--) {
         long idx = newest - i;
         if (idx < 0) continue;
-        float fi = i - 1 + frac;
-        float size = trail_size(fi);
-        float a = clampf(1.0f - fi / (float)NT, 0, 1);
-        a = 0.10f + 0.88f * a;
-        if (uy[i] < -40) continue;
-        draw_digit_str(ux[i], uy[i] + size * 0.36f, SNAP[idx], size, a, 1);
+        float fi = (float)i - frac;
+        if (fi < -0.2f) fi = -0.2f;
+        float depth = fi * 0.38f;
+        float persp = 3.2f / (3.2f + depth);
+        float ang = 0.55f + fi * 0.62f;
+        float radius = 150.0f + fi * 42.0f;
+        float x = cx + cosf(ang) * radius * persp * (dash_on ? 0.85f : 1.0f);
+        float y = cy + sinf(ang) * radius * persp * 0.62f;
+        float size = (i == 0 ? 210.0f : 120.0f) * persp;
+        if (i == 0) size = 220.0f * persp * (1.0f + 0.10f * (1 - frac) * (1 - frac));
+        float fog = clampf(1.0f - fi / (float)NT, 0.08f, 1.0f);
+        int d = SNAP[idx];
+        if (i == 0) cv_glow(&C, x, y, size * 0.85f, dcol(d, 0.38f));
+        draw_digit_str(x, y + size * 0.36f, d, size, fog, 1);
     }
     if (newest >= 0) {
-        int d = SNAP[newest];
-        float pop = 1.0f + 0.16f * (1 - frac) * (1 - frac);
-        float size = 290.0f * pop;
-        cv_glow(&C, hx, hy, size * 0.95f, dcol(d, 0.40f));
-        draw_digit_str(hx, hy + size * 0.36f, d, size, 1, 1);
         char buf[64], num[32]; fmt_commas(num, (uint64_t)newest + 1);
         snprintf(buf, sizeof buf, "digit %s", num);
-        cv_text_center(&C, hx, hy + 250, buf, 34, rgb(0xffffff, 0.9f));
+        cv_text_center(&C, cx, 660, buf, 32, rgb(0xffffff, 0.9f));
+    } else {
+        cv_text_center(&C, cx, 360, "3.", 180, rgb(0xfff1a8, 0.95f));
     }
-    cv_text(&C, 36, 650, "Pi Forever", 36, rgb(0xffffff, 0.8f));
-    (void)s; (void)t;
+    cv_text(&C, 36, 650, subject == 2 ? "Golden ratio" : "Pi Forever", 36, rgb(0xffffff, 0.8f));
+    (void)s;
 }
 
 /* pi walk: turtle walks, turning by digit*36 degrees, coloured by digit */
@@ -430,12 +591,14 @@ static void draw_dashboard(const snap *s, float t, int power) {
     }
     yy += 66;
     /* power + cores */
-    cv_text(&C, x + 22, yy, "Power", 22, rgb(0xaebcff, 1));
-    for (int i = 0; i < 4; i++) {
-        float px = x + 110 + i * 44;
-        cv_rrect(&C, px, yy - 20, 36, 24, 6, i < power ? rgb(0xffd93d, 0.95f) : rgb(0xffffff, 0.15f));
+    cv_text(&C, x + 22, yy, "Helpers", 22, rgb(0xaebcff, 1));
+    for (int i = 0; i < 2; i++) {
+        float px = x + 150 + i * 52;
+        cv_rrect(&C, px, yy - 20, 42, 24, 6, i < power ? rgb(0xffd93d, 0.95f) : rgb(0xffffff, 0.15f));
     }
     yy += 34;
+    cv_text(&C, x + 22, yy, "Core activity", 18, rgb(0xaebcff, 0.9f));
+    yy += 22;
     float tot, proc; float cp[4]; int cc[4];
     cpu_sample(&tot, &proc, cc, cp);
     for (int i = 0; i < 4; i++) {
@@ -507,17 +670,17 @@ static const size_t MEM_CAPS[4] = { 0, 64u << 20, 256u << 20, 1024u << 20 };
 static int settings_row = 0;
 static void draw_settings(void) {
     float x = 150, y = 150, w = 680, h = 420;
-    cv_rrect(&C, x, y, w, h, 30, rgb(0x05061a, 0.96f));
+    cv_rrect(&C, x, y, w, h, 30, rgb(0x05061a, 1.0f));
     cv_rrect_line(&C, x, y, w, h, 30, 3, rgb(0xffd93d, 0.6f));
     cv_text_center(&C, x + w / 2, y + 64, "Power", 52, rgb(0xffffff, 1));
-    cv_text_center(&C, x + w / 2, y + 104, "How many helpers work out the digits?", 26, rgb(0xaebcff, 1));
+    cv_text_center(&C, x + w / 2, y + 104, "1 helper is steady, 2 helpers is faster", 26, rgb(0xaebcff, 1));
     const char *rows[2] = { "Helpers (cores)", "Memory limit" };
     for (int r = 0; r < 2; r++) {
         float ry = y + 170 + r * 100;
         if (settings_row == r) cv_rrect(&C, x + 24, ry - 44, w - 48, 80, 18, rgb(0xffffff, 0.10f));
         cv_text(&C, x + 50, ry, rows[r], 32, rgb(0xffffff, 0.95f));
         if (r == 0) {
-            for (int i = 0; i < 4; i++) cv_rrect(&C, x + 380 + i * 60, ry - 30, 48, 40, 10, i < power ? rgb(0xffd93d, 1) : rgb(0xffffff, 0.15f));
+            for (int i = 0; i < 2; i++) cv_rrect(&C, x + 380 + i * 70, ry - 30, 56, 40, 10, i < power ? rgb(0xffd93d, 1) : rgb(0xffffff, 0.15f));
         } else {
             char buf[32];
             if (mem_cap_idx == 0) snprintf(buf, sizeof buf, "no limit"); else snprintf(buf, sizeof buf, "%zu MB", MEM_CAPS[mem_cap_idx] >> 20);
@@ -588,6 +751,141 @@ static void gl_setup(void) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, htex, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
+
+/* ---- SDF text, generated at startup from the baked alpha atlas ---- */
+#define SDF_PAD 6
+static GLuint sdf_tex, sdf_prog, sdf_vao, sdf_vbo;
+static unsigned char *sdf_pix;
+static int sdf_w = FONT_AW, sdf_h = FONT_AH;
+static float out_sx = 1, out_sy = 1;
+
+static void sdf_build(void) {
+    int w = sdf_w, h = sdf_h;
+    sdf_pix = malloc((size_t)w * h);
+    /* chamfer distance to nearest pixel of opposite coverage */
+    const float INF = 1e6f;
+    float *din = malloc((size_t)w * h * sizeof(float));
+    float *dout = malloc((size_t)w * h * sizeof(float));
+    for (int i = 0; i < w * h; i++) {
+        int inside = FONT_ALPHA[i] >= 128;
+        din[i] = inside ? INF : 0;
+        dout[i] = inside ? 0 : INF;
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        float *d = pass ? dout : din;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            int i = y * w + x;
+            float v = d[i];
+            if (x > 0) v = fminf(v, d[i - 1] + 1);
+            if (y > 0) v = fminf(v, d[i - w] + 1);
+            if (x > 0 && y > 0) v = fminf(v, d[i - w - 1] + 1.4142f);
+            if (x + 1 < w && y > 0) v = fminf(v, d[i - w + 1] + 1.4142f);
+            d[i] = v;
+        }
+        for (int y = h - 1; y >= 0; y--) for (int x = w - 1; x >= 0; x--) {
+            int i = y * w + x;
+            float v = d[i];
+            if (x + 1 < w) v = fminf(v, d[i + 1] + 1);
+            if (y + 1 < h) v = fminf(v, d[i + w] + 1);
+            if (x + 1 < w && y + 1 < h) v = fminf(v, d[i + w + 1] + 1.4142f);
+            if (x > 0 && y + 1 < h) v = fminf(v, d[i + w - 1] + 1.4142f);
+            d[i] = v;
+        }
+    }
+    const float spread = 8.0f;
+    for (int i = 0; i < w * h; i++) {
+        float sd = din[i] - dout[i]; /* positive inside? din is distance to outside for inside pixels */
+        /* din is 0 outside, distance to outside for inside. dout is 0 inside, distance to inside for outside.
+           signed distance positive inside = din - dout */
+        float v = 0.5f + sd / (2.0f * spread);
+        if (v < 0) v = 0;
+        if (v > 1) v = 1;
+        sdf_pix[i] = (unsigned char)(v * 255.0f + 0.5f);
+    }
+    free(din); free(dout);
+    glGenTextures(1, &sdf_tex);
+    glBindTexture(GL_TEXTURE_2D, sdf_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, sdf_pix);
+    const char *vs[] = {
+        "#version 310 es\nlayout(location=0) in vec2 p; layout(location=1) in vec2 t; layout(location=2) in vec4 c;\n"
+        "uniform vec2 res; out vec2 uv; out vec4 col;\n"
+        "void main(){ uv=t; col=c; gl_Position=vec4(p.x/res.x*2.0-1.0, p.y/res.y*2.0-1.0, 0, 1); }\n", 0 };
+    const char *fs[] = {
+        "#version 310 es\nprecision mediump float; in vec2 uv; in vec4 col; out vec4 o; uniform sampler2D sdf;\n"
+        "void main(){ float d=texture(sdf, uv).r; float w=fwidth(d); float a=smoothstep(0.5-w, 0.5+w, d); o=vec4(col.rgb, col.a*a); }\n", 0 };
+    sdf_prog = mgs_gl_program("sdf", vs, fs);
+    glGenVertexArrays(1, &sdf_vao);
+    glGenBuffers(1, &sdf_vbo);
+    glBindVertexArray(sdf_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, sdf_vbo);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void *)0);
+    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void *)(2 * sizeof(float)));
+    glEnableVertexAttribArray(2); glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void *)(4 * sizeof(float)));
+    glBindVertexArray(0);
+    (void)SDF_PAD;
+}
+
+static void sdf_draw_cmds(int dw, int dh) {
+    if (!text_n) return;
+    out_sx = (float)dw / (float)W;
+    out_sy = (float)dh / (float)H;
+    float scu = out_sx; /* uniform scale from design pixels to output */
+    if (out_sy < scu) scu = out_sy;
+    /* use independent x/y only if aspect matches; design is 16:9 and output should be too */
+    int verts = 0;
+    static float *buf; static int bufcap;
+    int need = text_n * 6 * 8 * 80;
+    if (need > bufcap) { bufcap = need; buf = realloc(buf, (size_t)bufcap * sizeof(float)); }
+    for (int n = 0; n < text_n; n++) {
+        text_cmd *tc = &text_cmds[n];
+        float sc = tc->size / FONT_PX;
+        float x = tc->x;
+        const char *s = tc->s;
+        while (*s) {
+            unsigned cp = utf8_next(&s);
+            const glyph *g = glyph_find(cp);
+            if (g->w && g->h) {
+                float gx = x + g->bx * sc;
+                float gy = tc->y - FONT_ASC * sc + g->by * sc;
+                float x0 = gx * out_sx, y0 = gy * out_sy;
+                float x1 = (gx + g->w * sc) * out_sx, y1 = (gy + g->h * sc) * out_sy;
+                float u0 = g->x / (float)sdf_w, v0 = g->y / (float)sdf_h;
+                float u1 = (g->x + g->w) / (float)sdf_w, v1 = (g->y + g->h) / (float)sdf_h;
+                float q[6][8] = {
+                    {x0,y0,u0,v0,tc->k.r,tc->k.g,tc->k.b,tc->k.a},
+                    {x1,y0,u1,v0,tc->k.r,tc->k.g,tc->k.b,tc->k.a},
+                    {x0,y1,u0,v1,tc->k.r,tc->k.g,tc->k.b,tc->k.a},
+                    {x1,y0,u1,v0,tc->k.r,tc->k.g,tc->k.b,tc->k.a},
+                    {x1,y1,u1,v1,tc->k.r,tc->k.g,tc->k.b,tc->k.a},
+                    {x0,y1,u0,v1,tc->k.r,tc->k.g,tc->k.b,tc->k.a},
+                };
+                memcpy(buf + verts * 8, q, sizeof q);
+                verts += 6;
+            }
+            x += g->adv * sc;
+        }
+    }
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(sdf_prog);
+    glUniform2f(glGetUniformLocation(sdf_prog, "res"), (float)dw, (float)dh);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, sdf_tex);
+    glUniform1i(glGetUniformLocation(sdf_prog, "sdf"), 0);
+    glBindVertexArray(sdf_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, sdf_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)verts * 8 * sizeof(float), buf, GL_STREAM_DRAW);
+    if (!getenv("SDF_NODRAW")) glDrawArrays(GL_TRIANGLES, 0, verts);
+    glBindVertexArray(0);
+    glDisable(GL_BLEND);
+    text_n = 0;
+    (void)scu;
+}
+
 static void gl_present(mgs_gl *g) {
     glBindFramebuffer(GL_FRAMEBUFFER, g->headless ? hfbo : mgs_gl_target(g));
     int dw = g->headless ? W : g->w, dh = g->headless ? H : g->h;
@@ -596,6 +894,15 @@ static void gl_present(mgs_gl *g) {
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, C.p);
     glUseProgram(prog); glBindVertexArray(vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (getenv("DUMP_BEFORE")) {
+        uint8_t *rgba = malloc((size_t)W * H * 4);
+        glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        FILE *f = fopen("/tmp/before.ppm", "wb");
+        fprintf(f, "P6\n%d %d\n255\n", W, H);
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) fwrite(rgba + ((size_t)y * W + x) * 4, 1, 3, f);
+        fclose(f); free(rgba);
+    }
+    if (!getenv("NO_SDF")) sdf_draw_cmds(dw, dh);
 }
 static int save_ppm(mgs_gl *g, const char *path) {
     glBindFramebuffer(GL_FRAMEBUFFER, g->headless ? hfbo : mgs_gl_target(g));
@@ -614,6 +921,7 @@ static int save_ppm(mgs_gl *g, const char *path) {
 
 /* gentle pentatonic melody driven by the shown digits, plus a soft pad */
 static atomic_int music_digit = 3;
+static atomic_int music_subject = 1;
 static float pad_ph[3];
 static void music_note(float freq, float amp, float dur) {
     mgs_voice *v = mgs_voice_new();
@@ -625,14 +933,19 @@ static void music_note(float freq, float amp, float dur) {
 static void music_tick(float dt) {
     static float acc = 0;
     acc += dt;
-    if (acc < 0.48f) return;
-    acc -= 0.48f;
-    static const int pent[5] = {0, 2, 4, 7, 9};
+    float step = atomic_load(&music_subject) == 2 ? 0.62f : 0.48f;
+    if (acc < step) return;
+    acc -= step;
     int d = atomic_load(&music_digit);
-    int semi = pent[d % 5] + 12 * (d / 5);
+    int golden = atomic_load(&music_subject) == 2;
+    static const int pent[5] = {0, 2, 4, 7, 9};
+    static const int soft[5] = {0, 3, 5, 7, 10}; /* gentler minor colour for the golden ratio */
+    const int *scale = golden ? soft : pent;
+    int semi = scale[d % 5] + 12 * (d / 5);
+    if (golden) semi -= 5;
     float freq = 261.63f * powf(2.0f, semi / 12.0f);
-    music_note(freq, 0.10f, 1.3f);
-    if ((d & 1) == 0) music_note(freq * 0.5f, 0.04f, 1.8f);
+    music_note(freq, golden ? 0.07f : 0.10f, golden ? 1.8f : 1.3f);
+    if ((d & 1) == 0) music_note(freq * 0.5f, golden ? 0.03f : 0.04f, 1.8f);
 }
 static void music_bed(float *l, float *r, int n) {
     static const float pf[3] = {130.81f, 196.00f, 246.94f};
@@ -668,14 +981,18 @@ int main(int argc, char **argv) {
     }
     setvbuf(stdout, 0, _IOLBF, 0);
     C.w = W; C.h = H; C.p = malloc((size_t)W * H * 4);
+    text_defer = 1;
     stars_init();
     mgs_gl_set_default_res(W, H);
     mgs_gl g;
-    if (mgs_gl_open(&g, headless, H)) return 1;
+    if (mgs_gl_open(&g, headless, 0)) return 1; /* native display resolution, no plane upscale */
     gl_setup();
+    sdf_build();
     mgs_input in; memset(&in, 0, sizeof in);
     if (!headless) mgs_input_init(&in);
-    gen_start(&G);
+    if (getenv("PF_SUBJECT")) subject = atoi(getenv("PF_SUBJECT"));
+    else if (headless && !getenv("PF_MENU")) subject = 1; /* tests of pi stay on pi */
+    if (subject == 1 || subject == 2) { G.subject = subject; atomic_store(&music_subject, subject); if (headless && !getenv("PF_WAIT")) { gen_start(&G); gen_started = 1; } else waiting_start = 1; }
     mgs_audio_init((headless || getenv("MGS_MUTE")) ? 0 : 1, &music_cb, 7);
     printf("pi-forever: ready. A skip intro, LB/RB view, Y dashboard, X power, Start mute, Back/Guide quit\n");
 
@@ -690,6 +1007,28 @@ int main(int argc, char **argv) {
     float sim_t = 0;
     int shot_list = getenv("PF_SHOTS") != 0;
     while (!g_quit && !in.quit) {
+        if (subject == 0) {
+            double now = now_s();
+            if (!headless) mgs_input_poll(&in, now);
+            if (in.pressed & (MGS_BACK | MGS_GUIDE)) g_quit = 1;
+            if (in.pressed & MGS_UP) menu_sel = 0;
+            if (in.pressed & MGS_DOWN) menu_sel = 1;
+            if (in.pressed & MGS_A) {
+                subject = menu_sel + 1;
+                G.subject = subject; atomic_store(&music_subject, subject);
+                waiting_start = 1;
+                intro = 1; intro_t = 0;
+                start = now_s(); prev = start;
+            }
+            in.pressed = 0;
+            draw_menu((float)now_s());
+            gl_present(&g);
+            frame++;
+            if (shot && frame == shot_frame) save_ppm(&g, shot);
+            if (!headless) mgs_gl_swap(&g);
+            if (seconds > 0 && now_s() - start >= seconds) break;
+            continue;
+        }
         double now = now_s();
         if (headless) acc += DT; else { double d = now - prev; acc += d > 0.25 ? 0.25 : d; }
         prev = now;
@@ -698,6 +1037,11 @@ int main(int argc, char **argv) {
             if (in.pressed & (MGS_BACK | MGS_GUIDE)) g_quit = 1;
             if (in.pressed & MGS_START) mgs_audio_toggle_mute();
             if (intro && (in.pressed & MGS_A)) intro = 0;
+            if (!intro && waiting_start && (in.pressed & MGS_A)) {
+                waiting_start = 0;
+                if (!gen_started) { gen_start(&G); gen_started = 1; }
+                shown = 0;
+            }
             if (!intro) {
                 if (in.pressed & MGS_RB) view_mode = (view_mode + 1) % 3;
                 if (in.pressed & MGS_LB) view_mode = (view_mode + 2) % 3;
@@ -706,7 +1050,7 @@ int main(int argc, char **argv) {
                 if (settings_on) {
                     if (in.pressed & MGS_UP) settings_row = 0;
                     if (in.pressed & MGS_DOWN) settings_row = 1;
-                    if (in.pressed & MGS_RIGHT) { if (settings_row == 0 && power < 4) power++; if (settings_row == 1) mem_cap_idx = (mem_cap_idx + 1) % 4; }
+                    if (in.pressed & MGS_RIGHT) { if (settings_row == 0 && power < 2) power++; if (settings_row == 1) mem_cap_idx = (mem_cap_idx + 1) % 4; }
                     if (in.pressed & MGS_LEFT) { if (settings_row == 0 && power > 1) power--; if (settings_row == 1) mem_cap_idx = (mem_cap_idx + 3) % 4; }
                     G.mem_cap = MEM_CAPS[mem_cap_idx];
                     atomic_store(&G.power, power);
@@ -727,11 +1071,27 @@ int main(int argc, char **argv) {
             if (idx < G.n) atomic_store(&music_digit, G.dig[idx]);
             pthread_mutex_unlock(&G.mx);
         }
-        if (!intro) check_milestones(&s);
-        if (intro) draw_intro((float)intro_t);
-        else {
+        if (!intro && !waiting_start && subject != 2) check_milestones(&s);
+        if (!intro && waiting_start) {
             draw_background(sim_t, 0);
-            if (view_mode == 0) draw_trail(&s, sim_t);
+            cv_text_center(&C, W / 2, 250, "3.", 220, rgb(0xfff1a8, 1));
+            cv_text_center(&C, W / 2, 470, subject == 2 ? "Press A to start finding the golden ratio's digits!" : "Press A to start finding pi's digits!", 42, rgb(0xffffff, 0.95f));
+            cv_text_center(&C, W / 2, 530, "The count starts at 0", 28, rgb(0xc9d6ff, 0.85f));
+        } else if (intro && subject == 2) draw_golden_intro((float)intro_t);
+        else if (intro) draw_intro((float)intro_t);
+        else if (subject == 2) {
+            if (settings_on) draw_background(sim_t, 0);
+            else if (view_mode == 0) draw_golden_spiral(&s, sim_t);
+            else if (view_mode == 1) draw_sunflower(&s, sim_t);
+            else draw_ratios(&s, sim_t);
+            if (dash_on) draw_dashboard(&s, sim_t, power);
+            draw_milestone((float)DT);
+            draw_hints((float)DT);
+            if (settings_on) draw_settings();
+        } else {
+            draw_background(sim_t, 0);
+            if (settings_on) { }
+            else if (view_mode == 0) draw_trail(&s, sim_t);
             else if (view_mode == 1) draw_walk(&s, sim_t);
             else draw_river(&s, sim_t);
             if (dash_on) draw_dashboard(&s, sim_t, power);

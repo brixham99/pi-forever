@@ -149,6 +149,19 @@ static void cv_poly(cv *c, const float *xy, int n, col k) {
     }
 }
 
+
+/* Text can be deferred and drawn later as resolution-independent SDF glyphs. */
+static int text_defer = 0;
+typedef struct { float x, y, size; col k; char s[192]; } text_cmd;
+static text_cmd *text_cmds;
+static int text_n, text_cap;
+static void text_record(float x, float y, const char *s, float size, col k) {
+    if (text_n == text_cap) { text_cap = text_cap ? text_cap * 2 : 128; text_cmds = realloc(text_cmds, (size_t)text_cap * sizeof *text_cmds); }
+    text_cmd *c = &text_cmds[text_n++];
+    c->x = x; c->y = y; c->size = size; c->k = k;
+    snprintf(c->s, sizeof c->s, "%s", s);
+}
+
 /* ---------------- text ---------------- */
 static const glyph *glyph_find(unsigned cp) {
     for (size_t i = 0; i < sizeof GLYPHS / sizeof GLYPHS[0]; i++) if (GLYPHS[i].cp == cp) return &GLYPHS[i];
@@ -181,6 +194,7 @@ static float glyph_alpha(const glyph *g, float u, float v) {   /* bilinear, u,v 
 }
 /* draw text with baseline at y; returns advance */
 static float cv_text(cv *c, float x, float y, const char *s, float size, col k) {
+    if (text_defer) { text_record(x, y, s, size, k); return text_width(s, size); }
     float sc = size / FONT_PX, start = x;
     while (*s) {
         unsigned cp = utf8_next(&s); const glyph *g = glyph_find(cp);

@@ -5,6 +5,7 @@
 #include <string.h>
 #include <time.h>
 #include "chud.h"
+#include "phi.h"
 
 typedef struct {
     pthread_t th;
@@ -23,6 +24,7 @@ typedef struct {
     int paused_mem;
     size_t mem_cap;
     int slow_mode;
+    int subject;   /* 1 pi, 2 golden ratio */
     spigot sp;
     int sp_ready;
     uint64_t sp_seen;
@@ -51,7 +53,7 @@ static void *gen_main(void *arg) {
         if (threads < 1) threads = 1;
         if (threads > 4) threads = 4;
         size_t cap = g->mem_cap;
-        if (!g->slow_mode && cap && estimate_round_bytes(target) > cap) {
+        if (g->subject != 2 && !g->slow_mode && cap && estimate_round_bytes(target) > cap) {
             g->slow_mode = 1;
             g->paused_mem = 1;
         }
@@ -70,7 +72,7 @@ static void *gen_main(void *arg) {
             continue;
         }
         double t0 = gnow();
-        char *p = chud_pi(target, threads, 0);
+        char *p = g->subject == 2 ? phi_digits(target, 0) : chud_pi(target, threads, 0);
         size_t len = strlen(p);
         pthread_mutex_lock(&g->mx);
         for (size_t i = g->n; i < len; i++) gen_publish(g, p[i] - '0');
