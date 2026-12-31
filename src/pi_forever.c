@@ -25,6 +25,7 @@
 static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 static volatile sig_atomic_t g_quit;
 static void on_quit(int s) { (void)s; g_quit = 1; }
+static void on_crash(int s) { mgs_gl_emergency(); signal(s, SIG_DFL); raise(s); }
 
 /* digit colours: bright, friendly, distinct */
 static const unsigned DIGCOL[10] = { 0xff5d73, 0xff9f43, 0xffd93d, 0x6bdc6b, 0x2ed8c3, 0x4aa8ff, 0x7c7cff, 0xb57bff, 0xff7bd5, 0xfff1a8 };
@@ -260,6 +261,40 @@ static int view_mode = 0;   /* 0 digit trail spiral, 1 pi walk, 2 digit river */
 #define NTRAIL 48
 /* displayed digit index (fractional) so digits glide even when they arrive in bursts */
 static double shown = 0;
+static double pace_target, pace_batch_t, pace_interval, pace_rate = 900;
+static int pace_subject = -1;
+static void pace_release(double target, double dt) {
+    double now = now_s();
+    if (pace_subject != subject) {
+        pace_subject = subject;
+        pace_target = 0;
+        pace_batch_t = now;
+        pace_interval = 0;
+        pace_rate = 900;
+    }
+    if (target + 0.5 < pace_target) { /* generator restarted */
+        pace_target = 0;
+        pace_interval = 0;
+        pace_batch_t = now;
+    }
+    if (target > pace_target + 0.5) {
+        double interval = now - pace_batch_t;
+        if (pace_target > 0 && interval > 0.05) pace_interval = interval;
+        pace_batch_t = now;
+        double backlog = target - shown;
+        if (backlog < 0) backlog = 0;
+        double predicted = pace_interval > 0 ? pace_interval * 4.2 : 0.55;
+        if (predicted < 0.40) predicted = 0.40;
+        pace_rate = backlog / predicted;
+        if (pace_rate < 8.0 && backlog > 0) pace_rate = 8.0;
+        pace_target = target;
+    }
+    if (shown < target) {
+        shown += pace_rate * dt;
+        if (shown > target) shown = target;
+    }
+}
+
 
 /* Time machine: reveal rate follows a computer era. Top steps are the Pi itself. */
 typedef struct { const char *name, *year, *fact; double rate; int helpers; int approx; } era_t;
@@ -517,6 +552,31 @@ static void draw_trail(const snap *s, float t) {
         if (k) cv_line(&C, px, py, x, y, 1.6f, rgb(0xdde6ff, 0.16f * fade));
         px = x; py = y;
     }
+    static float blur_amt;
+    float want_blur = 0;
+    if (VX.source_rate > 15.0) {
+        want_blur = (float)((VX.source_rate - 15.0) / 120.0);
+        if (want_blur > 1) want_blur = 1;
+    }
+    blur_amt += (want_blur - blur_amt) * 0.08f;
+    if (blur_amt < 0.01f) blur_amt = 0;
+    if (blur_amt > 0.01f) {
+        int streaks = 36 + (int)(blur_amt * 110.0f);
+        float thick = 2.2f + blur_amt * 7.0f;
+        float rush = 1.0f + blur_amt * 2.4f;
+        for (int k = 0; k < streaks; k++) {
+            float age = fmodf((float)k * (float)NT / (float)streaks + (float)head * rush, (float)NT);
+            float age2 = age + 3.5f + blur_amt * 10.0f;
+            if (age2 > (float)NT) age2 = (float)NT;
+            float x1, y1, p1, x2, y2, p2;
+            spiral_point(age, cx, cy, spread, &x1, &y1, &p1);
+            spiral_point(age2, cx, cy, spread, &x2, &y2, &p2);
+            float fade = blur_amt * clampf(p1 * 1.6f, 0.08f, 1.0f);
+            int d = (k * 3 + (int)head) % 10;
+            cv_line(&C, x1, y1, x2, y2, thick * (0.55f + p1), dcol(d, 0.55f * fade));
+            if ((k & 1) == 0) cv_glow(&C, x1, y1, 14.0f + 36.0f * blur_amt * p1, dcol(d, 0.22f * fade));
+        }
+    }
     for (int i = NT; i >= 0; i--) {
         long vk = newest - i;
         if (vk < 0) continue;
@@ -530,12 +590,20 @@ static void draw_trail(const snap *s, float t) {
         if (getenv("PF_VORTEX_TRACE"))
             fprintf(stderr, "V %ld %llu %.6f %.6f %.6f %.6f\n", vk, (unsigned long long)v->index, age, 292.0f*p, size, fog);
         if (size < 3.0f || fog <= 0.002f) continue;
+        int keep = (vk % 6) == 0;
+        float vis = 1.0f - blur_amt * (keep ? 0.05f : 0.90f);
+        fog *= vis;
+        glow *= vis;
+        if (fog <= 0.002f) continue;
         int d = SNAP[v->index] % 10;
         if (glow > 0.002f) cv_glow(&C, x, y, size * 0.95f, dcol(d, 0.34f * glow));
         char ch[2] = { (char)('0' + d), 0 };
         if (glow > 0.002f) cv_text_center(&C, x, y + size * 0.36f, ch, size * 1.04f, dcol(d, fog * 0.18f * glow));
         cv_text_center(&C, x, y + size * 0.36f, ch, size, dcol(d, fog));
     }
+    /* Leading 3 and decimal point stay at the vortex centre: 3.14159... */
+    cv_glow(&C, cx, cy, 36, rgb(0xfff1a8, 0.30f));
+    cv_text_center(&C, cx, cy + 16, "3.", 48, rgb(0xfff6c8, 1));
     if (newest >= 0) {
         char buf[64], num[32];
         fmt_commas(num, (uint64_t)shown);
@@ -1389,6 +1457,8 @@ int main(int argc, char **argv) {
         sigemptyset(&sa.sa_mask);
         sa.sa_flags = 0; /* no SA_RESTART: wake blocking waits so the loop can quit */
         sigaction(SIGINT, &sa, 0); sigaction(SIGTERM, &sa, 0); sigaction(SIGHUP, &sa, 0);
+        sa.sa_handler = on_crash;
+        sigaction(SIGSEGV, &sa, 0); sigaction(SIGABRT, &sa, 0); sigaction(SIGFPE, &sa, 0); sigaction(SIGBUS, &sa, 0);
     }
     setvbuf(stdout, 0, _IOLBF, 0);
     vortex_prime_value = vortex_get_prime;
@@ -1553,11 +1623,19 @@ int main(int argc, char **argv) {
         /* Reveal and count digits at the chosen era's rate. */
         double target = (double)s.n;
         if (!intro && !waiting_start && shown < target) {
-            if (era_full()) shown = target; /* full speed */
+            if (era_full() && (subject == 1 || subject == 2)) {
+                /* Chudnovsky publishes a whole round at once, then works on the next,
+                   larger round. Jumping to the new total made the count and vortex
+                   sit still for a long time, which looked like a crash at Pi speed.
+                   Release the batch across the expected wait for the next round. */
+                pace_release(target, frame_dt);
+            } else if (era_full()) shown = target; /* primes and doubling arrive steadily */
             else {
                 shown += era_rate() * frame_dt;
                 if (shown > target) shown = target;
             }
+        } else if (!intro && !waiting_start && era_full() && (subject == 1 || subject == 2)) {
+            pace_release(target, frame_dt);
         }
         {
             if (subject == 4) {
@@ -1695,7 +1773,7 @@ int main(int argc, char **argv) {
     /* a Chudnovsky round cannot be interrupted; do not hang the VT waiting for it */
     {
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
-        if (pthread_timedjoin_np(G.th, 0, &ts)) {
+        if (G.th && pthread_timedjoin_np(G.th, 0, &ts)) {
             printf("pi-forever: generator still finishing a round; exiting anyway\n");
             fflush(stdout);
             _exit(0);
