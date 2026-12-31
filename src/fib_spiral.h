@@ -282,12 +282,12 @@ static void draw_ratios(const snap *s, float t) {
     draw_background(t, 0);
     if (fib_terms == 0) fib_reset();
     float cx = dash_on ? 460 : 640;
-    cv_text_center(&C, cx, 70, "Neighbouring Fibonacci numbers get closer to phi", 34, rgb(0xffffff, 0.95f));
-    cv_text_center(&C, cx, 108, "phi = 1.6180339887...", 26, rgb(0xfff1a8, 0.95f));
+    cv_text_center(&C, cx, 104, "Neighbouring Fibonacci numbers get closer to phi", 34, rgb(0xffffff, 0.95f));
+    cv_text_center(&C, cx, 138, "phi = 1.6180339887...", 26, rgb(0xfff1a8, 0.95f));
     float left = dash_on ? 80 : 180;
-    cv_text(&C, left, 160, "terms", 22, rgb(0xaebcff, 1));
-    cv_text(&C, left + 280, 160, "ratio", 22, rgb(0xaebcff, 1));
-    cv_text(&C, left + 560, 160, "how close to phi", 22, rgb(0xaebcff, 1));
+    cv_text(&C, left, 178, "terms", 22, rgb(0xaebcff, 1));
+    cv_text(&C, left + 280, 178, "ratio", 22, rgb(0xaebcff, 1));
+    cv_text(&C, left + 560, 178, "how close to phi", 22, rgb(0xaebcff, 1));
 
     int newest = fib_terms;
     int rows = 12;
@@ -303,7 +303,7 @@ static void draw_ratios(const snap *s, float t) {
         int n = first + r; /* ratio F_n / F_{n-1} */
         if (n > 2) q = 1.0 + 1.0 / q;
         double err = fabs(q - 1.618033988749895);
-        float y = 200 + r * 38;
+        float y = 214 + r * 36;
         char buf[96];
         snprintf(buf, sizeof buf, "F%d / F%d", n, n - 1);
         cv_text(&C, left, y, buf, 26, rgb(0xffffff, 0.95f));

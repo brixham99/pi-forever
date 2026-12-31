@@ -99,3 +99,50 @@ static void vortex_style(float age, float base, float emphasis, float end,
     *alpha = enter * fade;
     *glow = enter * expf(-1.2f * age);
 }
+
+/* Soft inward shimmer used when the number stream is too fast to read.
+   Particles travel along the spiral toward the centre. No chords, no digits. */
+static float vortex_blur_target(void) {
+    if (VX.source_rate <= 15.0) return 0;
+    float b = (float)((VX.source_rate - 15.0) / 90.0);
+    if (b > 1) b = 1;
+    return b;
+}
+static void vortex_shimmer(float cx, float cy, float spread, float yscale, double head, float t, float blur, float span) {
+    if (blur <= 0.01f) return;
+    float rush = 0.55f + blur * 1.8f;
+    int smears = 70 + (int)(blur * 90.0f);
+    for (int k = 0; k < smears; k++) {
+        float age = fmodf((float)k * span / (float)smears + (float)head * rush, span);
+        float tw = 0.55f + 0.45f * sinf(t * (2.2f + blur * 3.5f) + (float)k * 1.7f);
+        int d = (k * 3 + (int)(t * 4.0f) + k / 3) % 10;
+        float prevx = 0, prevy = 0;
+        for (int s = 0; s < 5; s++) {
+            float a = age + (float)s * (1.1f + blur * 1.6f);
+            if (a > span) break;
+            float x, y, p;
+            spiral_point(a, cx, cy, spread, &x, &y, &p);
+            y = cy + (y - cy) * yscale;
+            float fade = blur * tw * clampf(p * 1.5f, 0.06f, 1.0f) * (1.0f - (float)s * 0.16f);
+            float rad = (7.0f + 16.0f * blur) * (0.55f + p);
+            cv_glow(&C, x, y, rad, dcol(d, 0.72f * fade));
+            if (s == 0 && tw > 0.82f)
+                cv_glow(&C, x, y, rad * 0.45f, rgb(0xfff6d8, 0.55f * fade));
+            prevx = x; prevy = y;
+        }
+        (void)prevx; (void)prevy;
+    }
+    /* Gentle rotating haze, strongest toward the centre. */
+    int haze = 10 + (int)(blur * 8.0f);
+    for (int k = 0; k < haze; k++) {
+        float age = span * (0.42f + 0.55f * (float)k / (float)haze);
+        float x, y, p;
+        spiral_point(age, cx, cy, spread, &x, &y, &p);
+        y = cy + (y - cy) * yscale;
+        float ang = t * (0.35f + blur * 0.8f) + (float)k * 0.7f;
+        x += cosf(ang) * (6.0f + 10.0f * blur);
+        y += sinf(ang) * (4.0f + 7.0f * blur);
+        float fade = blur * (0.22f + 0.28f * p);
+        cv_glow(&C, x, y, 28.0f + 52.0f * blur * (0.4f + p), dcol((k * 2) % 10, fade));
+    }
+}

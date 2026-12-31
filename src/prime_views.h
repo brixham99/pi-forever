@@ -96,15 +96,23 @@ static void draw_prime_stream(float t) {
     float spread = dash_on ? 0.92f : 1.08f;
     enum { NT = 60 };
     const float spacing = 3.0f;
-    float px = 0, py = 0;
-    for (int k = 0; k <= 420; k++) {
-        float age = (float)k / 420.0f * 250.0f;
-        float x, y, p;
-        spiral_point(age, cx, cy, spread, &x, &y, &p);
-        float fade = clampf(p * 1.4f, 0.04f, 1.0f);
-        if (k) cv_line(&C, px, py, x, y, 1.6f, rgb(0xdde6ff, 0.16f * fade));
-        px = x; py = y;
+    static float blur_amt;
+    float want_blur = vortex_blur_target();
+    blur_amt += (want_blur - blur_amt) * 0.08f;
+    if (blur_amt < 0.01f) blur_amt = 0;
+    if (blur_amt < 0.98f) {
+        float guide = 1.0f - blur_amt;
+        float px = 0, py = 0;
+        for (int k = 0; k <= 420; k++) {
+            float age = (float)k / 420.0f * 250.0f;
+            float x, y, p;
+            spiral_point(age, cx, cy, spread, &x, &y, &p);
+            float fade = clampf(p * 1.4f, 0.04f, 1.0f) * guide;
+            if (k) cv_line(&C, px, py, x, y, 1.6f, rgb(0xdde6ff, 0.16f * fade));
+            px = x; py = y;
+        }
     }
+    vortex_shimmer(cx, cy, spread, 1.0f, head, t, blur_amt, 250.0f);
     for (int i = NT; i >= 0; i--) {
         long vk = newest - i;
         if (vk < 0) continue;
@@ -120,6 +128,10 @@ static void draw_prime_stream(float t) {
         if (natural > 100.0f) size *= 100.0f / natural;
         if (getenv("PF_VORTEX_TRACE"))
             fprintf(stderr, "V %ld %llu %.6f %.6f %.6f %.6f\n", vk, (unsigned long long)v->index, age, 292.0f*persp, size, fog);
+        float vis = 1.0f - blur_amt;
+        vis *= vis;
+        fog *= vis;
+        glow *= vis;
         if (size < 5.0f || fog <= 0.002f) continue;
         int d = (int)(v->prime % 10);
         if (glow > 0.002f) cv_glow(&C, x, y, size * 1.1f, dcol(d, 0.32f * glow));
@@ -136,11 +148,11 @@ static void draw_prime_stream(float t) {
 
 static void draw_ulam(float t) {
     draw_background(t, 0);
-    float cx = dash_on ? 450 : 640, cy = 420;
+    float cx = dash_on ? 450 : 640, cy = 424;
     int side = 5 + (int)(shown / 8.0);
     if (side > 61) side = 61;
     if ((side & 1) == 0) side++;
-    float span = dash_on ? 500 : 540;
+    float span = dash_on ? 430 : 450; /* stays under the subtitle and above the controls */
     float cell = span / side;
     int maxn = side * side;
     /* walk Ulam spiral */
@@ -206,7 +218,17 @@ static void draw_prime_gaps(float t) {
         if (bw > 28) cv_text_center(&C, x + bw / 2, base - h - 10, g, 18, rgb(0xffffff, 0.9f));
         char lab[24]; snprintf(lab, sizeof lab, "%llu", (unsigned long long)it.p);
         if (bw > 48) cv_text_center(&C, x + bw / 2, base + 28, lab, 15, rgb(0xc9d6ff, 0.85f));
-        if (it.twin) cv_text_center(&C, x + bw / 2, base + 54, "prime twins!", 16, rgb(0xff7bd5, 1));
+        if (it.twin) {
+            pr_item prev;
+            int prev_twin = idx > 2 && prime_item((uint64_t)(idx - 1), &prev) && prev.twin;
+            /* Label each twin pair once, centred between the two bars. */
+            if (!prev_twin) {
+                float lx = x + bw / 2;
+                pr_item nxt;
+                if (prime_item((uint64_t)(idx + 1), &nxt) && nxt.twin) lx += bw / 2;
+                cv_text_center(&C, lx, base + 54, "twins", 16, rgb(0xff7bd5, 1));
+            }
+        }
     }
     cv_line(&C, left, base, right, base, 2, rgb(0xffffff, 0.35f));
     (void)t;
@@ -236,7 +258,8 @@ static void draw_prime_dashboard(float t) {
     if (era_full()) {
         pthread_mutex_lock(&PG.mx); if (PG.dps > 0) rate = PG.dps; pthread_mutex_unlock(&PG.mx);
     }
-    snprintf(buf, sizeof buf, rate >= 100 ? "%.0f" : rate >= 1 ? "%.1f" : "%.3f", rate);
+    if (rate >= 1000) fmt_commas(buf, (uint64_t)llround(rate));
+    else snprintf(buf, sizeof buf, rate >= 100 ? "%.0f" : rate >= 1 ? "%.1f" : "%.3f", rate);
     cv_text_right(&C, x + w - 22, yy, buf, 26, rgb(0x6bdc6b, 1));
     yy += 36;
     cv_text(&C, x + 22, yy, "Twin pairs", 20, rgb(0xaebcff, 1));

@@ -14,6 +14,12 @@ static int dbl_current(db_item *out) {
 }
 
 /* Render '^' as a raised exponent, then the following digits. align: 0 left, 1 centre, 2 right. */
+static void dbl_exp_label(char *buf, size_t n, uint64_t e) {
+    char c[32];
+    fmt_commas(c, e);
+    snprintf(buf, n, "2^%s", c);
+}
+
 static float dbl_width(const char *s, float size) {
     const char *p = strchr(s, '^');
     if (!p) return text_width(s, size);
@@ -21,7 +27,7 @@ static float dbl_width(const char *s, float size) {
     if (n >= sizeof pre) n = sizeof pre - 1;
     memcpy(pre, s, n); pre[n] = 0;
     char ex[32]; int k = 0; p++;
-    while (*p >= '0' && *p <= '9' && k < 31) ex[k++] = *p++;
+    while (((*p >= '0' && *p <= '9') || *p == ',') && k < 31) ex[k++] = *p++;
     ex[k] = 0;
     return text_width(pre, size) + text_width(ex, size * 0.62f) + size * 0.04f + text_width(p, size);
 }
@@ -35,7 +41,7 @@ static void dbl_text(float x, float y, const char *s, float size, col c, int ali
     if (n >= sizeof pre) n = sizeof pre - 1;
     memcpy(pre, s, n); pre[n] = 0;
     char ex[32]; int k = 0; p++;
-    while (*p >= '0' && *p <= '9' && k < 31) ex[k++] = *p++;
+    while (((*p >= '0' && *p <= '9') || *p == ',') && k < 31) ex[k++] = *p++;
     ex[k] = 0;
     cv_text(&C, x, y, pre, size, c); x += text_width(pre, size);
     cv_text(&C, x + size * 0.02f, y - size * 0.36f, ex, size * 0.62f, c);
@@ -123,7 +129,7 @@ static void vortex_save_doubling(vortex_item *v, uint64_t index) {
     db_item it;
     if (!dbl_item(index, &it)) return;
     if (it.digits <= 6) snprintf(v->dbl_label, sizeof v->dbl_label, "%s", it.prefix);
-    else snprintf(v->dbl_label, sizeof v->dbl_label, "2^%llu", (unsigned long long)it.n);
+    else dbl_exp_label(v->dbl_label, sizeof v->dbl_label, it.n);
     v->dbl_last = (unsigned char)it.last;
     v->dbl_ok = 1;
 }
@@ -141,23 +147,32 @@ static void draw_doubling_vortex(float t) {
     char title[160] = "Getting ready...";
     if (have) {
         char d[32]; fmt_commas(d, (uint64_t)cur.digits);
-        if (cur.digits <= 20) snprintf(title, sizeof title, "2^%llu = %s", (unsigned long long)cur.n, cur.prefix);
-        else snprintf(title, sizeof title, "2^%llu = %.7s...%s (%s digits)", (unsigned long long)cur.n,
+        char pe[32]; dbl_exp_label(pe, sizeof pe, cur.n);
+        if (cur.digits <= 20) snprintf(title, sizeof title, "%s = %s", pe, cur.prefix);
+        else snprintf(title, sizeof title, "%s = %.7s...%s (%s digits)", pe,
                       cur.prefix, cur.suffix + strlen(cur.suffix) - 3, d);
     }
     dbl_fit(cx, 112, title, 42, area - 60, rgb(0xfff1a8, 1), 1);
 
     const int NT = 36;
     const float spacing = 6.0f;
-    float px = 0, py = 0;
-    for (int k = 0; k <= 400; k++) {
-        float age = (float)k / 400.0f * 250.0f;
-        float x, y, p;
-        spiral_point(age, cx, cy, spread, &x, &y, &p);
-        y = cy + (y - cy) * 0.80f;
-        if (k) cv_line(&C, px, py, x, y, 1.6f, rgb(0xdde6ff, 0.17f * clampf(p * 1.4f, 0.04f, 1)));
-        px = x; py = y;
+    static float blur_amt;
+    float want_blur = vortex_blur_target();
+    blur_amt += (want_blur - blur_amt) * 0.08f;
+    if (blur_amt < 0.01f) blur_amt = 0;
+    if (blur_amt < 0.98f) {
+        float guide = 1.0f - blur_amt;
+        float px = 0, py = 0;
+        for (int k = 0; k <= 400; k++) {
+            float age = (float)k / 400.0f * 250.0f;
+            float x, y, p;
+            spiral_point(age, cx, cy, spread, &x, &y, &p);
+            y = cy + (y - cy) * 0.80f;
+            if (k) cv_line(&C, px, py, x, y, 1.6f, rgb(0xdde6ff, 0.17f * clampf(p * 1.4f, 0.04f, 1) * guide));
+            px = x; py = y;
+        }
     }
+    vortex_shimmer(cx, cy, spread, 0.80f, head, t, blur_amt, 250.0f);
     for (int i = NT; i >= 0; i--) {
         long vk = newest - i;
         if (vk < 0) continue;
@@ -180,12 +195,16 @@ static void draw_doubling_vortex(float t) {
         char lab[80];
         if (v->dbl_ok) snprintf(lab, sizeof lab, "%s", v->dbl_label);
         else if (it.digits <= 6) snprintf(lab, sizeof lab, "%s", it.prefix);
-        else snprintf(lab, sizeof lab, "2^%llu", (unsigned long long)it.n);
+        else dbl_exp_label(lab, sizeof lab, it.n);
         /* A constant fit for this label keeps its size shrinking with age. */
         float natural = dbl_width(lab, 62.0f);
         if (natural > 150.0f) size *= 150.0f / natural;
         if (getenv("PF_VORTEX_TRACE"))
             fprintf(stderr, "V %ld %llu %.6f %.6f %.6f %.6f\n", vk, (unsigned long long)v->index, age, 292.0f * p, size, fog);
+        float vis = 1.0f - blur_amt;
+        vis *= vis;
+        fog *= vis;
+        glow *= vis;
         if (size < 5.0f || fog <= 0.002f) continue;
         if (glow > 0.002f) cv_glow(&C, x, y, size * 1.1f, dcol(it.last, 0.30f * glow));
         dbl_text(x, y + size * 0.33f, lab, size, dcol(it.last, fog), 1);
@@ -203,7 +222,7 @@ static void draw_doubling_binary(float t) {
     cv_text_center(&C, cx, 120, "Doubling in binary", 44, rgb(0xffffff, 1));
     cv_text_center(&C, cx, 170, "In binary, doubling just adds a 0!", 30, rgb(0xfff1a8, 1));
     if (!ok) return;
-    char head[64]; snprintf(head, sizeof head, "2^%llu", (unsigned long long)it.n);
+    char head[64]; dbl_exp_label(head, sizeof head, it.n);
     dbl_text(cx, 250, head, 54, rgb(0xffffff, 1), 1);
 
     cv_text_center(&C, cx, 310, "Decimal: uses 0 to 9", 23, rgb(0xc9d6ff, 0.9f));
@@ -277,7 +296,8 @@ static void draw_doubling_growth(float t) {
     int digits = ok ? cur.digits : 1;
     cv_text_center(&C, cx, 112, "Growing by doubling", 42, rgb(0xffffff, 1));
     char line[160], d[32]; fmt_commas(d, (uint64_t)digits);
-    snprintf(line, sizeof line, "2^%llu has %s digit%s", (unsigned long long)exp, d, digits == 1 ? "" : "s");
+    char pe[32]; dbl_exp_label(pe, sizeof pe, exp);
+    snprintf(line, sizeof line, "%s has %s digit%s", pe, d, digits == 1 ? "" : "s");
     dbl_fit(cx, 158, line, 30, width, rgb(0xfff1a8, 1), 1);
 
     const int bars = 8;
@@ -292,7 +312,7 @@ static void draw_doubling_growth(float t) {
         float x = left + i * bw;
         char lab[40];
         if (early && e > exp) {
-            snprintf(lab, sizeof lab, "2^%llu", (unsigned long long)e);
+            dbl_exp_label(lab, sizeof lab, e);
             cv_rrect_line(&C, x + 12, 390, bw - 24, 20, 4, 1, rgb(0xffffff, 0.15f));
             dbl_text(x + bw / 2, 440, lab, 22, rgb(0xffffff, 0.35f), 1);
             continue;
@@ -307,7 +327,7 @@ static void draw_doubling_growth(float t) {
         if (early) fmt_commas(val, 1ULL << e);
         else fmt_commas(val, (uint64_t)dg);
         dbl_fit(x + bw / 2, 402 - h, val, 20, bw - 8, rgb(0xffffff, 0.95f), 1);
-        snprintf(lab, sizeof lab, "2^%llu", (unsigned long long)e);
+        dbl_exp_label(lab, sizeof lab, e);
         dbl_fit(x + bw / 2, 440, lab, 23, bw - 8, rgb(0xc9d6ff, 1), 1);
     }
     cv_line(&C, left, 411, left + width, 411, 2, rgb(0xffffff, 0.3f));
@@ -433,7 +453,7 @@ static void check_doubling_milestones(void) {
             mile_set("Enough for the last square of the chessboard!");
             dbl_mile_next = 100;
         } else {
-            mile_set("Reached 2 to the power %llu!", (unsigned long long)dbl_mile_next);
+            { char pw[32]; fmt_commas(pw, dbl_mile_next); mile_set("Reached 2 to the power %s!", pw); }
             dbl_mile_next *= 10;
         }
     }

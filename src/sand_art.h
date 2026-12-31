@@ -291,7 +291,7 @@ static void draw_sand_silhouette_style(int i,float x,float ground,float h,int ou
         uint8_t *p=scratch+((size_t)y*W+xx)*4;
         if(!p[3])continue;
         col c={p[0]/255.0f,p[1]/255.0f,p[2]/255.0f,p[3]/255.0f};
-        if(outline){
+        if(outline && i != 16){
             int edge=0;
             const int dx[4]={-2,2,0,0},dy[4]={0,0,-2,2};
             for(int k=0;k<4;k++){
