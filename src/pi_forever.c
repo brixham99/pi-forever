@@ -112,7 +112,8 @@ static void draw_wheel_scene(float t) {
         cv_line(&C, b, base - 40, e, base - 40, 6, rgb(0xff5d73, a));
         cv_line(&C, b, base - 50, b, base - 30, 4, rgb(0xff5d73, a));
         cv_line(&C, e, base - 50, e, base - 30, 4, rgb(0xff5d73, a));
-        cv_text_center(&C, (b + e) / 2 + 10, base - 150, "a little bit more!", 28, rgb(0xff8fa0, a));
+        cv_line(&C, e + 6, base - 44, e + 70, base - 118, 3, rgb(0xff8fa0, 0.8f * a));
+        cv_text(&C, e + 76, base - 112, "a little bit more!", 30, rgb(0xff8fa0, a));
     }
     /* wheel */
     cv_circle(&C, cx, cy, R, rgb(0x8fd3ff, 0.18f));
@@ -241,36 +242,54 @@ static void draw_digit_str(float x, float y, int d, float size, float a, int cen
     cv_text(&C, x, y, ch, size, k);
 }
 
-static void trail_pos(float fi, float hx, float hy, float spread, float *x, float *y) {
-    /* a comet tail: older digits stream away to the upper left along a gentle curve, shrinking and fading */
-    float u = fi + 1.0f;
-    *x = hx - (150.0f + 62.0f * powf(u, 0.82f)) * spread;
-    *y = hy - 30.0f - 26.0f * u * spread + 34.0f * sinf(u * 0.23f) * spread;
+/* trail curve: arc length L (px) from the first trailing slot -> position. Starts left of the newest digit and
+ * sweeps up and to the left, bending gradually. */
+static void trail_curve(float L, float hx, float hy, float spread, float *x, float *y) {
+    float k = 0.0013f / spread;                  /* curvature */
+    float th = 0.12f + k * L;
+    if (th > 1.25f) th = 1.25f;
+    /* integrate numerically (cheap: fixed steps) */
+    float x0 = hx - 150.0f * spread, y0 = hy - 10.0f;
+    int n = 24; float dl = L / n;
+    for (int i = 0; i < n; i++) {
+        float t = 0.12f + k * (i + 0.5f) * dl; if (t > 1.25f) t = 1.25f;
+        x0 -= cosf(t) * dl; y0 -= sinf(t) * dl;
+    }
+    *x = x0; *y = y0;
+    (void)th;
 }
+static float trail_size(float fi) { return 124.0f / (1.0f + fi * 0.085f); }
 static void draw_trail(const snap *s, float t) {
     double head = shown;
     long newest = (long)floor(head) - 1;
     float frac = (float)(head - floor(head));
     float hx = dash_on ? 760 : 900, hy = 400;
     float spread = dash_on ? 0.9f : 1.0f;
-    float px = hx - 90, py = hy - 40;
-    for (int i = 1; i <= 26; i++) {
-        long idx = newest - i;
-        if (idx < 0) break;
-        float fi = i - 1 + frac;
-        float x, y; trail_pos(fi, hx, hy, spread, &x, &y);
-        cv_line(&C, px, py, x, y, 5, rgb(0xffffff, 0.20f * (1 - (float)i / 26) + 0.02f));
-        px = x; py = y;
+    enum { NT = 22 };
+    float ux[NT + 1], uy[NT + 1];
+    float L = 0;
+    for (int i = 1; i <= NT; i++) {
+        float fi = i - 1 + frac, fp = i - 2 + frac;
+        float gap;
+        if (i == 1) gap = 0.34f * 290.0f + 0.36f * trail_size(fi) + 34.0f + 40.0f * frac;
+        else gap = 0.36f * (trail_size(fi) + trail_size(fp)) + 12.0f;
+        L += gap;
+        trail_curve(L - 40.0f * frac * (i >= 1), hx, hy, spread, &ux[i], &uy[i]);
     }
-    for (int i = 26; i >= 1; i--) {
+    for (int i = 2; i <= NT; i++) {
+        if (newest - i < 0) break;
+        cv_line(&C, ux[i-1], uy[i-1], ux[i], uy[i], 5, rgb(0xffffff, 0.20f * (1 - (float)i / NT) + 0.02f));
+    }
+    if (newest >= 1) cv_line(&C, hx - 80, hy - 30, ux[1], uy[1], 5, rgb(0xffffff, 0.2f));
+    for (int i = NT; i >= 1; i--) {
         long idx = newest - i;
         if (idx < 0) continue;
         float fi = i - 1 + frac;
-        float x, y; trail_pos(fi, hx, hy, spread, &x, &y);
-        float size = 140.0f / (1.0f + fi * 0.11f);
-        float a = clampf(1.0f - fi / 27.0f, 0, 1);
-        a = 0.08f + 0.9f * a;
-        draw_digit_str(x, y + size * 0.36f, SNAP[idx], size, a, 1);
+        float size = trail_size(fi);
+        float a = clampf(1.0f - fi / (float)NT, 0, 1);
+        a = 0.10f + 0.88f * a;
+        if (uy[i] < -40) continue;
+        draw_digit_str(ux[i], uy[i] + size * 0.36f, SNAP[idx], size, a, 1);
     }
     if (newest >= 0) {
         int d = SNAP[newest];
@@ -282,7 +301,7 @@ static void draw_trail(const snap *s, float t) {
         snprintf(buf, sizeof buf, "digit %s", num);
         cv_text_center(&C, hx, hy + 250, buf, 34, rgb(0xffffff, 0.9f));
     }
-    cv_text(&C, 36, 64, "Pi Forever", 40, rgb(0xffffff, 0.85f));
+    cv_text(&C, 36, 650, "Pi Forever", 36, rgb(0xffffff, 0.8f));
     (void)s; (void)t;
 }
 
@@ -305,30 +324,38 @@ static void walk_build(uint64_t upto) {
         walk_n++;
     }
 }
+static col age_colour(float age, float alpha) {
+    /* old: deep violet/blue, middle: teal, new: warm gold */
+    col c0 = rgb(0x5a4bd8, alpha), c1 = rgb(0x2ed8c3, alpha), c2 = rgb(0xffd93d, alpha), c3 = rgb(0xff7bd5, alpha);
+    if (age < 0.4f) return mixc(c0, c1, age / 0.4f);
+    if (age < 0.8f) return mixc(c1, c2, (age - 0.4f) / 0.4f);
+    return mixc(c2, c3, (age - 0.8f) / 0.2f);
+}
 static void draw_walk(const snap *s, float t) {
     uint64_t upto = (uint64_t)shown;
     if (upto > WALK_MAX - 1) upto = WALK_MAX - 1;
     walk_build(upto);
     int n = walk_n;
     if (n < 2) return;
-    /* fit the path into the left area */
     float mnx = 1e9, mny = 1e9, mxx = -1e9, mxy = -1e9;
     for (int i = 0; i < n; i++) { mnx = fminf(mnx, walk_x[i]); mxx = fmaxf(mxx, walk_x[i]); mny = fminf(mny, walk_y[i]); mxy = fmaxf(mxy, walk_y[i]); }
-    float bw = 860, bh = 560;
-    float sc = fminf(bw / fmaxf(mxx - mnx, 1), bh / fmaxf(mxy - mny, 1)); if (sc > 1.6f) sc = 1.6f;
-    float ox = 470 - (mnx + mxx) / 2 * sc, oy = 380 - (mny + mxy) / 2 * sc;
-    int start = n > 2500 ? n - 2500 : 0;
-    for (int i = start + 1; i < n; i++) {
-        int d = SNAP[i - 1];
-        float fade = 0.35f + 0.65f * (float)(i - start) / (n - start);
-        cv_line(&C, ox + walk_x[i-1] * sc, oy + walk_y[i-1] * sc, ox + walk_x[i] * sc, oy + walk_y[i] * sc, 5.0f, dcol(d, fade));
+    float bw = dash_on ? 820 : 1120, bh = 540;
+    float cx = dash_on ? 470 : 640;
+    float sc = fminf(bw / fmaxf(mxx - mnx, 1), bh / fmaxf(mxy - mny, 1)); if (sc > 2.2f) sc = 2.2f;
+    float ox = cx - (mnx + mxx) / 2 * sc, oy = 400 - (mny + mxy) / 2 * sc;
+    for (int i = 1; i < n; i++) {
+        float age = (float)i / (float)n;
+        float alpha = 0.45f + 0.55f * age;
+        float th = 1.6f + 1.6f * age;
+        cv_line(&C, ox + walk_x[i-1] * sc, oy + walk_y[i-1] * sc, ox + walk_x[i] * sc, oy + walk_y[i] * sc, th, age_colour(age, alpha));
     }
     float hx = ox + walk_x[n-1] * sc, hy = oy + walk_y[n-1] * sc;
     int d = SNAP[n - 2 >= 0 ? n - 2 : 0];
-    cv_glow(&C, hx, hy, 50, dcol(d, 0.5f));
-    cv_circle(&C, hx, hy, 26, rgb(0xffffff, 0.95f));
-    draw_digit_str(hx, hy + 16, d, 44, 1, 1);
-    cv_text_center(&C, 470, 80, "The pi walk: each digit turns the turtle", 36, rgb(0xffffff, 0.9f));
+    cv_glow(&C, hx, hy, 44, dcol(d, 0.5f));
+    cv_circle(&C, hx, hy, 24, rgb(0xffffff, 0.95f));
+    draw_digit_str(hx, hy + 15, d, 40, 1, 1);
+    cv_text_center(&C, cx, 70, "The pi walk: each digit turns the turtle", 36, rgb(0xffffff, 0.9f));
+    cv_text_center(&C, cx, 104, "older steps are blue and thin, newer ones gold and bright", 22, rgb(0xc9d6ff, 0.8f));
     (void)s; (void)t;
 }
 
@@ -363,8 +390,10 @@ static void draw_dashboard(const snap *s, float t, int power) {
     char buf[96], num[40];
     cv_text(&C, x + 22, y + 46, "Dashboard", 34, rgb(0xffffff, 0.95f));
     float yy = y + 92;
-    cv_text(&C, x + 22, yy, "Digits found", 22, rgb(0xaebcff, 1));
+    cv_text(&C, x + 22, yy, "Digits worked out", 22, rgb(0xaebcff, 1));
     fmt_commas(num, s->n); cv_text_right(&C, x + w - 22, yy + 36, num, 42, rgb(0xfff1a8, 1));
+    { char nb[40], sb[64]; fmt_commas(nb, (uint64_t)shown); snprintf(sb, sizeof sb, "shown on screen: %s", nb);
+      cv_text_right(&C, x + w - 22, yy + 60, sb, 18, rgb(0xaebcff, 0.85f)); }
     yy += 78;
     cv_text(&C, x + 22, yy, "Digits per second", 22, rgb(0xaebcff, 1));
     snprintf(buf, sizeof buf, s->dps >= 100 ? "%.0f" : "%.1f", s->dps); cv_text_right(&C, x + w - 22, yy + 34, buf, 38, rgb(0x6bdc6b, 1));
@@ -374,7 +403,7 @@ static void draw_dashboard(const snap *s, float t, int power) {
     yy += 62;
     cv_text(&C, x + 22, yy, "How often each digit appears", 22, rgb(0xaebcff, 1));
     /* bar chart */
-    float bx = x + 22, bw = w - 44, by = yy + 16, bh = 110;
+    float bx = x + 22, bw = w - 44, by = yy + 16, bh = 84;
     uint64_t mx = 1; for (int d = 0; d < 10; d++) if (s->count[d] > mx) mx = s->count[d];
     float expect = s->n / 10.0f;
     for (int d = 0; d < 10; d++) {
@@ -382,15 +411,20 @@ static void draw_dashboard(const snap *s, float t, int power) {
         float hgt = bh * (float)s->count[d] / (mx * 1.08f);
         cv_rrect(&C, bx + d * (bw / 10) + 2, by + bh - hgt, bwid, hgt, 4, dcol(d, 0.95f));
         char ch[2] = { (char)('0' + d), 0 };
-        cv_text_center(&C, bx + d * (bw / 10) + 2 + bwid / 2, by + bh + 22, ch, 20, rgb(0xffffff, 0.8f));
+        cv_text_center(&C, bx + d * (bw / 10) + 2 + bwid / 2, by + bh + 20, ch, 18, rgb(0xffffff, 0.8f));
     }
     if (s->n > 50) { float ey = by + bh - bh * expect / (mx * 1.08f); cv_line(&C, bx, ey, bx + bw, ey, 2, rgb(0xffffff, 0.6f)); }
-    yy += 170;
+    yy += 144;
     cv_text(&C, x + 22, yy, "Longest run of repeats", 22, rgb(0xaebcff, 1));
     if (s->best_run > 0) {
         char run[16]; for (int i = 0; i < s->best_run && i < 12; i++) run[i] = (char)('0' + s->best_digit); run[s->best_run < 12 ? s->best_run : 12] = 0;
         cv_text(&C, x + 22, yy + 34, run, 32, dcol(s->best_digit, 1));
         fmt_commas(num, s->best_pos); snprintf(buf, sizeof buf, "at %s", num); cv_text_right(&C, x + w - 22, yy + 32, buf, 24, rgb(0xffffff, 0.8f));
+    }
+    if (s->best_run >= 6 && s->best_digit == 9) {
+        const char *fn = (s->best_pos >= 762 && s->best_pos <= 764) ? "the Feynman point!" : "six or more 9s in a row!";
+        cv_text(&C, x + 22, yy + 60, fn, 22, rgb(0xfff1a8, 0.95f));
+        yy += 26;
     }
     yy += 66;
     /* power + cores */
@@ -413,6 +447,7 @@ static void draw_dashboard(const snap *s, float t, int power) {
     snprintf(buf, sizeof buf, "%.1f MB", s->mem / 1048576.0); cv_text_right(&C, x + w - 22, yy, buf, 26, rgb(0xffffff, 1));
     yy += 30;
     snprintf(buf, sizeof buf, "App CPU %.0f%%", proc); cv_text(&C, x + 22, yy, buf, 22, rgb(0xffffff, 0.85f));
+    if (s->paused) cv_text(&C, x + 22, yy + 28, "memory limit reached - still finding digits slowly", 16, rgb(0xffd93d, 1));
     (void)t;
 }
 
@@ -520,8 +555,8 @@ static void draw_milestone(float dt) {
     mile_t -= dt;
     float a = clampf(mile_t, 0, 1) * clampf((6.0f - mile_t) * 3, 0, 1);
     float w = text_width(mile_text, 34) + 80;
-    cv_rrect(&C, W / 2 - w / 2 - 150, 620, w, 64, 30, rgb(0x05061a, 0.7f * a));
-    cv_text_center(&C, W / 2 - 150, 663, mile_text, 34, rgb(0xfff1a8, a));
+    cv_rrect(&C, 480 - w / 2, 18, w, 58, 28, rgb(0x05061a, 0.72f * a));
+    cv_text_center(&C, 480, 58, mile_text, 32, rgb(0xfff1a8, a));
 }
 
 /* ---------------------------------------------------------------- controls hint */
@@ -571,14 +606,53 @@ static int save_ppm(mgs_gl *g, const char *path) {
     fclose(f); return 0;
 }
 
+
+/* gentle pentatonic melody driven by the shown digits, plus a soft pad */
+static atomic_int music_digit = 3;
+static float pad_ph[3];
+static void music_note(float freq, float amp, float dur) {
+    mgs_voice *v = mgs_voice_new();
+    v->src = MGS_OSC; v->filt = MGS_F_NONE;
+    v->f0 = freq; v->f1 = freq;
+    v->dur = dur; v->att = 0.04f; v->rel = dur * 0.7f; v->decay = 0.4f;
+    v->amp = amp; v->pan = 0; v->rev = 0.35f; v->h2 = 0.15f;
+}
+static void music_tick(float dt) {
+    static float acc = 0;
+    acc += dt;
+    if (acc < 0.48f) return;
+    acc -= 0.48f;
+    static const int pent[5] = {0, 2, 4, 7, 9};
+    int d = atomic_load(&music_digit);
+    int semi = pent[d % 5] + 12 * (d / 5);
+    float freq = 261.63f * powf(2.0f, semi / 12.0f);
+    music_note(freq, 0.10f, 1.3f);
+    if ((d & 1) == 0) music_note(freq * 0.5f, 0.04f, 1.8f);
+}
+static void music_bed(float *l, float *r, int n) {
+    static const float pf[3] = {130.81f, 196.00f, 246.94f};
+    for (int i = 0; i < n; i++) {
+        float s = 0;
+        for (int k = 0; k < 3; k++) {
+            pad_ph[k] += pf[k] / MGS_SR;
+            if (pad_ph[k] > 1) pad_ph[k] -= 1;
+            s += sinf(pad_ph[k] * 6.2831853f);
+        }
+        s *= 0.025f;
+        l[i] += s; r[i] += s;
+    }
+}
+static const mgs_audio_cb music_cb = { music_tick, 0, music_bed };
+
 int main(int argc, char **argv) {
-    int headless = 0, shot_frame = 90; double seconds = 0; const char *shot = 0;
+    int headless = 0, shot_frame = 90; double seconds = 0; const char *shot = 0; const char *wav = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : 0;
         if (!strcmp(a, "--headless")) headless = 1;
         else if (!strcmp(a, "--seconds") && v) { seconds = atof(v); i++; }
         else if (!strcmp(a, "--shot") && v) { shot = v; i++; }
         else if (!strcmp(a, "--shot-frame") && v) { shot_frame = atoi(v); i++; }
+        else if (!strcmp(a, "--wav") && v) { wav = v; i++; }
     }
     signal(SIGINT, on_quit); signal(SIGTERM, on_quit); signal(SIGHUP, on_quit);
     setvbuf(stdout, 0, _IOLBF, 0);
@@ -591,6 +665,7 @@ int main(int argc, char **argv) {
     mgs_input in; memset(&in, 0, sizeof in);
     if (!headless) mgs_input_init(&in);
     gen_start(&G);
+    mgs_audio_init(headless ? 0 : 1, &music_cb, 7);
     printf("pi-forever: ready. A skip intro, LB/RB view, Y dashboard, X power, Start mute, Back/Guide quit\n");
 
     const double DT = 1.0 / 60.0;
@@ -623,6 +698,7 @@ int main(int argc, char **argv) {
                     if (in.pressed & MGS_RIGHT) { if (settings_row == 0 && power < 4) power++; if (settings_row == 1) mem_cap_idx = (mem_cap_idx + 1) % 4; }
                     if (in.pressed & MGS_LEFT) { if (settings_row == 0 && power > 1) power--; if (settings_row == 1) mem_cap_idx = (mem_cap_idx + 3) % 4; }
                     G.mem_cap = MEM_CAPS[mem_cap_idx];
+                    atomic_store(&G.power, power);
                 }
             }
             in.pressed = 0;
@@ -633,7 +709,13 @@ int main(int argc, char **argv) {
         snap s; take_snap(&s);
         /* glide the shown digit count toward the real count */
         double target = (double)s.n;
-        if (shown < target) { double gap = target - shown; shown += fmax(gap * 0.08, 0.02) ; if (shown > target) shown = target; }
+        if (shown < target) { shown += 12.0 * DT; if (shown > target) shown = target; }
+        {
+            uint64_t idx = (uint64_t)shown;
+            pthread_mutex_lock(&G.mx);
+            if (idx < G.n) atomic_store(&music_digit, G.dig[idx]);
+            pthread_mutex_unlock(&G.mx);
+        }
         if (!intro) check_milestones(&s);
         if (intro) draw_intro((float)intro_t);
         else {
@@ -665,8 +747,23 @@ int main(int argc, char **argv) {
         double elapsed = headless ? frame * DT : t - start;
         if (seconds > 0 && elapsed >= seconds) break;
     }
+    if (wav) {
+        int frames_a = (int)(frame * DT * 48000);
+        int16_t *ab = malloc((size_t)frames_a * 4);
+        mgs_audio_render(ab, frames_a);
+        FILE *wf = fopen(wav, "wb");
+        if (wf) {
+            uint32_t dl = (uint32_t)frames_a * 4, riff = 36 + dl, sr = 48000, br = 48000 * 4;
+            uint16_t fmt = 1, ch = 2, ba = 4, bits = 16; uint32_t fsz = 16;
+            fwrite("RIFF",1,4,wf); fwrite(&riff,4,1,wf); fwrite("WAVEfmt ",1,8,wf);
+            fwrite(&fsz,4,1,wf); fwrite(&fmt,2,1,wf); fwrite(&ch,2,1,wf); fwrite(&sr,4,1,wf); fwrite(&br,4,1,wf); fwrite(&ba,2,1,wf); fwrite(&bits,2,1,wf);
+            fwrite("data",1,4,wf); fwrite(&dl,4,1,wf); fwrite(ab,4,(size_t)frames_a,wf); fclose(wf);
+        }
+        free(ab);
+    }
     double wall = now_s() - start;
     printf("pi-forever: %ld frames in %.1f s (%.1f fps), %ld GL errors, %llu digits\n", frame, wall, frame / wall, glerr, (unsigned long long)G.n);
+    mgs_audio_close();
     gen_stop(&G);
     if (!headless) mgs_input_close(&in);
     mgs_gl_close(&g);
