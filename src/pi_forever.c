@@ -393,49 +393,7 @@ static void draw_golden_intro(float it) {
     cv_text_right(&C, W - 30, H - 24, "A  skip intro", 24, rgb(0xffffff, 0.55f));
 }
 
-static void draw_golden_spiral(const snap *s, float t) {
-    draw_background(t, 0);
-    static const int fib[] = {1,1,2,3,5,8,13};
-    static const float rx[] = {0,1,0,-3,-3,2,-3};
-    static const float ry[] = {0,0,1,0,-5,-5,3};
-    int nshow = 4 + (int)(shown / 12.0);
-    if (nshow > 7) nshow = 7;
-    float minx=0, miny=0, maxx=2, maxy=2;
-    for (int i = 0; i < nshow; i++) {
-        if (rx[i] < minx) minx = rx[i];
-        if (ry[i] < miny) miny = ry[i];
-        if (rx[i] + fib[i] > maxx) maxx = rx[i] + fib[i];
-        if (ry[i] + fib[i] > maxy) maxy = ry[i] + fib[i];
-    }
-    float bw = dash_on ? 760 : 1040, bh = 460;
-    float sc = fminf(bw / (maxx - minx), bh / (maxy - miny));
-    float cx = dash_on ? 450 : 640;
-    float ox = cx - (minx + maxx) * 0.5f * sc;
-    float oy = 400 - (miny + maxy) * 0.5f * sc;
-    for (int i = 0; i < nshow; i++) {
-        float px = ox + rx[i] * sc, py = oy + ry[i] * sc, sz = fib[i] * sc;
-        cv_rect(&C, px, py, sz, sz, dcol(fib[i] % 10, 0.30f));
-        cv_rrect_line(&C, px, py, sz, sz, 1, 2, rgb(0xffffff, 0.75f));
-        char lab[8]; snprintf(lab, sizeof lab, "%d", fib[i]);
-        if (sz > 24) cv_text_center(&C, px + sz * 0.5f, py + sz * 0.55f, lab, sz > 70 ? 32 : 18, rgb(0xffffff, 0.95f));
-    }
-    /* quarter-circle arcs, one per square, forming the spiral */
-    for (int i = 0; i < nshow; i++) {
-        float px = ox + rx[i] * sc, py = oy + ry[i] * sc, sz = fib[i] * sc;
-        float acx, acy, a0, a1;
-        if (i == 0) { acx = px + sz; acy = py + sz; a0 = 3.14159265f; a1 = 4.71238898f; }
-        else if (i == 1) { acx = px; acy = py + sz; a0 = 4.71238898f; a1 = 6.2831853f; }
-        else if (i == 2) { acx = px; acy = py; a0 = 0; a1 = 1.5707963f; }
-        else if (i == 3) { acx = px + sz; acy = py; a0 = 1.5707963f; a1 = 3.14159265f; }
-        else if (i == 4) { acx = px + sz; acy = py + sz; a0 = 3.14159265f; a1 = 4.71238898f; }
-        else if (i == 5) { acx = px; acy = py + sz; a0 = 4.71238898f; a1 = 6.2831853f; }
-        else { acx = px; acy = py; a0 = 0; a1 = 1.5707963f; }
-        cv_arc(&C, acx, acy, sz, fmaxf(3.0f, sz * 0.035f), a0, a1, rgb(0xffe08a, 0.95f));
-    }
-    cv_text_center(&C, cx, 128, "Fibonacci squares and the golden spiral", 34, rgb(0xffffff, 0.95f));
-    cv_text_center(&C, cx, 164, "each square's side is the next Fibonacci number", 22, rgb(0xc9d6ff, 0.85f));
-    (void)s; (void)t;
-}
+#include "fib_spiral.h"
 
 static void draw_sunflower(const snap *s, float t) {
     draw_background(t, 0);
@@ -456,36 +414,6 @@ static void draw_sunflower(const snap *s, float t) {
     }
     cv_text_center(&C, cx, 70, "Sunflower seeds follow the golden angle", 36, rgb(0xffffff, 0.95f));
     cv_text_center(&C, cx, 108, "each new seed turns about 137.5 degrees from the one before", 22, rgb(0xc9d6ff, 0.85f));
-}
-
-static void draw_ratios(const snap *s, float t) {
-    draw_background(t, 0);
-    float cx = dash_on ? 460 : 640;
-    cv_text_center(&C, cx, 70, "Neighbouring Fibonacci numbers get closer to phi", 34, rgb(0xffffff, 0.95f));
-    cv_text_center(&C, cx, 108, "phi = 1.6180339887...", 26, rgb(0xfff1a8, 0.95f));
-    /* compute ratios with doubles while safe, then long double-ish via repeated */
-    unsigned long long a = 1, b = 1;
-    int rows = 2 + (int)(shown / 6.0);
-    if (rows > 12) rows = 12;
-    float left = dash_on ? 80 : 180;
-    cv_text(&C, left, 160, "terms", 22, rgb(0xaebcff, 1));
-    cv_text(&C, left + 280, 160, "ratio", 22, rgb(0xaebcff, 1));
-    cv_text(&C, left + 560, 160, "how close to phi", 22, rgb(0xaebcff, 1));
-    for (int i = 0; i < rows; i++) {
-        unsigned long long na = b, nb = a + b;
-        a = na; b = nb;
-        double ratio = (double)b / (double)a;
-        double err = fabs(ratio - 1.618033988749895);
-        float y = 200 + i * 38;
-        char buf[96];
-        snprintf(buf, sizeof buf, "%llu / %llu", b, a);
-        cv_text(&C, left, y, buf, 26, rgb(0xffffff, 0.95f));
-        snprintf(buf, sizeof buf, "%.8f", ratio);
-        cv_text(&C, left + 280, y, buf, 26, dcol(i % 10, 1));
-        snprintf(buf, sizeof buf, "%.8f", err);
-        cv_text(&C, left + 560, y, buf, 26, rgb(0xc9d6ff, 0.95f));
-    }
-    (void)s; (void)t;
 }
 
 static void draw_digit_str(float x, float y, int d, float size, float a, int center) {
@@ -1782,6 +1710,7 @@ int main(int argc, char **argv) {
             }
         }
         if (!intro && !waiting_start) vortex_update(frame_dt);
+        if (!intro && !waiting_start && subject == 2) fib_update(frame_dt);
         text_n = 0;
         if (!intro && !waiting_start && subject == 1) check_milestones(&s);
         if (!intro && !waiting_start && subject == 3) check_prime_milestones();
